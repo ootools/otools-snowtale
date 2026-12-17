@@ -1,0 +1,27 @@
+{
+  "repository": "https://github.com/zeyu-snowtale/SnowTale",
+  "commit": "55524ebb2b6dee7c82551109753477957b56e139",
+  "license": "MIT",
+  "adaptedFiles": [
+    "Sources/AppDelegate.swift",
+    "Sources/Audio.swift",
+    "Sources/ConfigAndStats.swift",
+    "Sources/SnowPhysics.swift",
+    "Sources/SnowScene.swift",
+    "Sources/SnowScene+Buddies.swift",
+    "Sources/SnowScene+Festive.swift"
+  ],
+  "scope": "Desktop-covering transparent SpriteKit overlay with upstream three snow layers and textures, ground/Dock pile height maps, ground and Dock snowplows, plow-triggered dodge jumps, a single SnowReindeerTeam four-reindeer Santa sleigh flyover (the older local SnowFlyover was removed), six upstream buddy kinds with per-kind counts 0...3 (14 total), textured snowmen, reindeer snowball cannon, enlarged garland bulbs with white cores, four garland presets/twinkle, tree placement, plow style/speed, flake size, drift depth, battery saver, Panel settings and the five CC BY 4.0 built-in holiday tracks. Pointer dragging, third-party window snow/garlands, Dock hover shake, the standalone screensaver and standalone AppDelegate/PanelUI controls are intentionally not ported.",
+  "excluded": [
+    "pointer-driven snowball dragging and stacking",
+    "third-party window tracking",
+    "window-top snow and window garlands",
+    "Dock hover shake",
+    "standalone screensaver",
+    "standalone app delegate/login/quit controls",
+    "local music import",
+    "UserDefaults-persisted statistics"
+  ],
+  "hotReplacement": "restart-required",
+  "defaultWindow": "primary-screen wallpaper overlay; transparent, click-through, nonactivating, all-Space and above status window level"
+}

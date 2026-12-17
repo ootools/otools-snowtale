@@ -1,0 +1,8 @@
+dist-pack/
+target/
+lib/*.dll
+lib/*.so
+lib/*.dylib
+node_modules/
+.workbuddy-ai/
+.DS_Store

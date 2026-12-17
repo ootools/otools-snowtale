@@ -1,0 +1,328 @@
+// Snowfall motion adapted from SnowTale Sources/SnowScene.swift at
+// 55524ebb2b6dee7c82551109753477957b56e139; MIT, see ../LICENSE.
+// This bounded host-local scene never reads NSApp.delegate, global mouse state,
+// other applications, UserDefaults, or screen/Dock geometry.
+import AppKit
+import SpriteKit
+
+@MainActor final class OToolsSnowScene: SKScene {
+    private var flakes: [SnowFlake] = []
+    private var softTexture: SKTexture?
+    private var crystalTexture: SKTexture?
+    private var pile: SnowPile?
+    private var backdrop: SnowBackdrop?
+    private var dockScene: SnowDockScene?
+    private var garland: SnowGarland?
+    private var reindeerTeam: SnowReindeerTeam?
+    private var snowmen: SnowmanFight?
+    private var plow: SnowPlowRun?
+    private var cannon: SnowCannonBattery?
+    private var buddies: SnowBuddyCast?
+    private var settingsListener: Int?
+    private var lastTime: TimeInterval?
+    private var time: CGFloat = 0
+    private(set) var frames: UInt64 = 0
+    private(set) var clicks: UInt64 = 0
+    private(set) var landed: UInt64 = 0
+    private(set) var stopped = false
+    private var targetFlakes: Int = 220
+    private var appliedDriftDepth: Int = 24
+    private var windBias: CGFloat = 0
+    private let world = SKNode()
+    private var settingsButton: SKLabelNode?
+    private var started = false
+    var wallpaperMode = false
+
+    override func didMove(to view: SKView) {
+        guard !started else { return }
+        started = true
+        backgroundColor = .clear
+        isUserInteractionEnabled = true
+        addChild(world)
+        let backdrop = SnowBackdrop(size: size)
+        backdrop.setWallpaperMode(wallpaperMode)
+        self.backdrop = backdrop
+        world.addChild(backdrop.root)
+        softTexture = makeSnowTexture(crystal: false)
+        crystalTexture = makeSnowTexture(crystal: true)
+        rebuildPile()
+        if wallpaperMode {
+            // The desktop overlay is click-through; settings live in the menu
+            // bar status item. Dock/sleigh visuals replace the small-window UI.
+            let dock = SnowDockScene(size: size)
+            let lights = SnowGarland(size: size)
+            let team = SnowReindeerTeam(size: size)
+            let men = SnowmanFight(size: size)
+            let snowPlow = SnowPlowRun(size: size, pile: pile)
+            let battery = SnowCannonBattery(size: size)
+            let cast = SnowBuddyCast(size: size)
+            dockScene = dock
+            garland = lights
+            reindeerTeam = team
+            snowmen = men
+            plow = snowPlow
+            cannon = battery
+            buddies = cast
+            syncDockGeometry()
+            snowPlow.setSweepObserver { [weak men, weak cast] x, y, _ in
+                men?.dodge(near: x, surfaceY: y)
+                _ = cast?.dodge(near: x, surfaceY: y)
+            }
+            battery.setTargets { [weak men, weak cast] in
+                (men?.targetPoints() ?? []) + (cast?.targetPoints() ?? [])
+            }
+            battery.setHitHandler { [weak men, weak cast] point in
+                (men?.hit(at: point) ?? false) || (cast?.hit(at: point) ?? false)
+            }
+            world.addChild(dock.root)
+            world.addChild(lights.root)
+            world.addChild(team.root)
+            world.addChild(men.root)
+            world.addChild(snowPlow.root)
+            world.addChild(battery.root)
+            world.addChild(cast.root)
+        } else {
+            let button = SKLabelNode(text: "⚙ 设置")
+            button.name = "otools-settings-button"
+            button.fontSize = 12
+            button.fontColor = NSColor(calibratedRed: 1, green: 0.88, blue: 0.66, alpha: 0.95)
+            button.verticalAlignmentMode = .center
+            button.zPosition = 1_000
+            settingsButton = button
+            addChild(button)
+            positionSettingsButton()
+        }
+        apply(SnowSettings.shared)
+        settingsListener = SnowSettings.shared.addListener { [weak self] settings in
+            self?.apply(settings)
+        }
+    }
+
+    private func positionSettingsButton() {
+        settingsButton?.position = CGPoint(x: max(28.0, size.width - 32.0), y: max(14.0, size.height - 18.0))
+    }
+
+    /// Rebinds every Dock-relative actor after a resize, tree/pile rebuild or
+    /// drift-depth change. Dock geometry is read once from SnowDockScene.
+    private func syncDockGeometry() {
+        let rect = dockScene?.currentDockRect() ?? .zero
+        snowmen?.setDockRect(rect)
+        plow?.setDockPile(dockScene?.dockPile(),
+                          rect: rect,
+                          originX: dockScene?.dockPileOriginX() ?? 0)
+        cannon?.setDockRect(rect)
+        buddies?.setDockRect(rect)
+    }
+
+    override func didChangeSize(_ oldSize: CGSize) {
+        guard started, !stopped else { return }
+        backdrop?.resize(size)
+        dockScene?.resize(size)
+        garland?.resize(size)
+        reindeerTeam?.resize(size)
+        rebuildPile()
+        plow?.setPile(pile)
+        buddies?.resize(size)
+        syncDockGeometry()
+        if !wallpaperMode { positionSettingsButton() }
+        for flake in flakes {
+            flake.node.position.x = min(max(0, flake.node.position.x), size.width)
+            flake.node.position.y = min(flake.node.position.y, size.height + 20)
+        }
+    }
+
+    private func rebuildPile() {
+        let old = pile
+        old?.remove()
+        let depth = CGFloat(appliedDriftDepth)
+        let next = SnowPile(width: max(1, size.width),
+                            maxHeight: wallpaperMode ? depth * 0.54 : depth,
+                            parent: world)
+        if let old { next.copySnow(from: old) }
+        pile = next
+    }
+
+    private func reset(_ flake: SnowFlake, y: CGFloat? = nil) {
+        let r = CGFloat.random(in: 0...1)
+        let index = r < 0.28 ? 0 : (r < 0.62 ? 1 : 2)
+        let layer = snowLayers[index]
+        flake.radius = CGFloat.random(in: layer.size)
+        flake.speed = CGFloat.random(in: layer.speed) * 1.65
+        flake.sway = CGFloat.random(in: layer.sway)
+        flake.frequency = CGFloat.random(in: 0.6...1.6)
+        flake.phase = CGFloat.random(in: 0...(2 * .pi))
+        flake.wind = layer.wind
+        let crystal = (index == 2 && CGFloat.random(in: 0...1) < 0.75)
+            || (index == 1 && CGFloat.random(in: 0...1) < 0.35)
+        flake.node.texture = crystal ? crystalTexture : softTexture
+        let visual = flake.radius * 2.2 * (crystal ? 2.15 : 1.35)
+            * CGFloat(SnowSettings.shared.flakeSize)
+        flake.node.size = CGSize(width: visual, height: visual)
+        flake.node.alpha = CGFloat.random(in: layer.alpha)
+        flake.node.blendMode = crystal && index == 2 ? .add : .alpha
+        flake.node.zPosition = layer.z
+        flake.node.zRotation = crystal ? CGFloat.random(in: 0...1.05) : 0
+        flake.node.position = CGPoint(x: CGFloat.random(in: 0...max(1, size.width)),
+                                      y: y ?? size.height + CGFloat.random(in: 2...30))
+    }
+
+    private func spawn(y: CGFloat? = nil) {
+        let flake = SnowFlake()
+        reset(flake, y: y)
+        flakes.append(flake)
+        world.addChild(flake.node)
+    }
+
+    override func update(_ currentTime: TimeInterval) {
+        guard !stopped else { return }
+        let dt = CGFloat(min(1.0 / 20.0, max(0, currentTime - (lastTime ?? currentTime))))
+        lastTime = currentTime
+        time += dt
+        frames += 1
+        backdrop?.update(time: time, wind: windBias)
+        dockScene?.update(time: time, wind: windBias)
+        garland?.update(time: time)
+        reindeerTeam?.update(TimeInterval(dt), time: time)
+        snowmen?.update(TimeInterval(dt), time: time)
+        plow?.update(TimeInterval(dt), time: time)
+        cannon?.update(TimeInterval(dt), time: time)
+        buddies?.update(TimeInterval(dt), time: time)
+        let gust = 14 * sin(time * 0.11) + 9 * sin(time * 0.37 + 1.3) + 6 * sin(time * 0.9 + 0.4)
+        let accumulate = SnowSettings.shared.accumulation
+        for flake in flakes {
+            var point = flake.node.position
+            let sway = sin(time * flake.frequency + flake.phase) * flake.sway
+            point.x += ((windBias * 150 + gust) * flake.wind + sway) * dt
+            point.y -= flake.speed * dt
+            if point.x < -40 { point.x = size.width + 20 }
+            if point.x > size.width + 40 { point.x = -20 }
+            if point.y <= (pile?.surface(at: point.x) ?? 0) {
+                if accumulate, let column = pile?.column(at: point.x) {
+                    pile?.add(at: column, amount: flake.radius * 0.16)
+                    landed += 1
+                }
+                reset(flake)
+            } else {
+                flake.node.position = point
+            }
+        }
+        pile?.redraw()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard !stopped else { return }
+        clicks += 1
+        let point = event.location(in: self)
+        if nodes(at: point).contains(where: { $0.name == "otools-settings-button" }) {
+            _ = SnowRuntime.requestSettings(from: self)
+            return
+        }
+        // A local scene interaction, not a process-wide event monitor.
+        for _ in 0..<12 {
+            if flakes.count < 950 { spawn(y: min(size.height, point.y + 70)) }
+        }
+        if let column = pile?.column(at: point.x) { pile?.add(at: column, amount: 8) }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        guard !stopped else { return }
+        clicks += 1
+        pile?.clear()
+    }
+
+    func apply(_ settings: SnowSettings) {
+        guard !stopped else { return }
+        targetFlakes = min(settings.flakes, settings.saveBattery ? 140 : 950)
+        windBias = settings.wind
+        dockScene?.root.isHidden = !settings.dockScene
+        dockScene?.setBuddiesVisible(settings.buddies)
+        dockScene?.setTrees(enabled: settings.treeEnabled, placement: settings.treePlacement)
+        dockScene?.setDriftDepth(settings.driftDepth)
+        if appliedDriftDepth != settings.driftDepth {
+            appliedDriftDepth = settings.driftDepth
+            rebuildPile()
+            plow?.setPile(pile)
+        }
+        syncDockGeometry()
+        garland?.root.isHidden = !settings.garlands
+        garland?.setPreset(settings.garlandPreset)
+        garland?.setTwinkle(settings.garlandTwinkle)
+        reindeerTeam?.setEnabled(settings.flyingSleigh)
+        reindeerTeam?.setInterval(settings.reindeerInterval)
+        reindeerTeam?.setSanta(settings.santaWithReindeer)
+        snowmen?.setEnabled(settings.snowmen && settings.snowballFight)
+        cannon?.setEnabled(settings.snowmen && settings.snowballFight)
+        plow?.setEnabled(settings.snowplow)
+        plow?.setStyle(settings.plowStyle)
+        plow?.setSpeedScale(settings.plowSpeed)
+        buddies?.setEnabled(settings.buddies)
+        buddies?.apply(counts: settings.buddyCounts)
+        for flake in flakes { reset(flake) }
+        while flakes.count > targetFlakes { flakes.removeLast().node.removeFromParent() }
+        while flakes.count < targetFlakes { spawn() }
+    }
+
+    /// Compatibility wrapper for the original two-parameter business method.
+    func configure(count: Int?, wind: CGFloat?) {
+        var patch: [String: Any] = [:]
+        if let count { patch["flakes"] = count }
+        if let wind { patch["wind"] = Double(wind) }
+        _ = SnowSettings.shared.apply(patch)
+    }
+
+    func snapshot() -> [String: Any] {
+        ["frames": frames, "clicks": clicks, "landed": landed, "flakes": flakes.count,
+         "snowMass": pile?.heights.reduce(0, +) ?? 0,
+         "size": [size.width, size.height], "wind": windBias, "stopped": stopped,
+         "backdrop": backdrop != nil, "wallpaper": wallpaperMode,
+         "dock": dockScene?.snapshot() ?? [:] ,
+         "garland": garland?.snapshot() ?? [:],
+         "reindeerTeam": reindeerTeam?.snapshot() ?? [:],
+         "snowmen": snowmen?.snapshot() ?? [:],
+         "plow": plow?.snapshot() ?? [:],
+         "cannon": cannon?.snapshot() ?? [:],
+         "buddies": buddies?.snapshot() ?? [:],
+         "settings": SnowSettings.shared.snapshot()]
+    }
+
+    /// Deterministic hooks used by the acceptance harness and the Panel's
+    /// debug affordances; they only start the same autonomous animations.
+    func trigger(_ effect: String) {
+        switch effect {
+        case "plow": plow?.trigger()
+        case "cannon":
+            if let target = snowmen?.targetPoints().first {
+                cannon?.trigger(at: target)
+            } else {
+                cannon?.trigger()
+            }
+        case "snowfight": snowmen?.triggerToss()
+        default: break
+        }
+    }
+
+    func stop() {
+        stopped = true
+        isPaused = true
+        if let settingsListener {
+            SnowSettings.shared.removeListener(settingsListener)
+            self.settingsListener = nil
+        }
+        removeAllActions()
+        for flake in flakes { flake.node.removeAllActions(); flake.node.removeFromParent() }
+        flakes.removeAll()
+        pile?.remove(); pile = nil
+        dockScene?.remove(); dockScene = nil
+        garland?.remove(); garland = nil
+        reindeerTeam?.remove(); reindeerTeam = nil
+        snowmen?.remove(); snowmen = nil
+        plow?.remove(); plow = nil
+        cannon?.remove(); cannon = nil
+        buddies?.remove(); buddies = nil
+        backdrop?.remove(); backdrop = nil
+        world.removeAllActions(); world.removeAllChildren(); world.removeFromParent()
+        removeAllChildren()
+        settingsButton = nil
+        softTexture = nil; crystalTexture = nil
+    }
+}

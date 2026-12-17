@@ -1,0 +1,49 @@
+{
+  "uuid": "otools-snowtale",
+  "packid": "otools-snowtale",
+  "displayName": "SnowTale Desktop Snow",
+  "displayNameCN": "SnowTale 桌面飘雪",
+  "developerName": "OTools",
+  "summary": "SnowTale 桌面动态壁纸：Panel 主面板控制设置与音乐，可启动 Swift/SpriteKit 全屏降雪覆盖层；Dock 积雪、驯鹿雪橇与桌面伙伴由原生视图渲染。",
+  "version": "0.2.0",
+  "minOtoolsVersion": "1.1.1",
+  "icon": "logo.svg",
+  "logo": "logo.svg",
+  "openSourceUrl": "https://github.com/zeyu-snowtale/SnowTale",
+  "entry": "dist/index.html",
+  "openMode": "panel",
+  "nativeWindow": {
+    "windowId": "main",
+    "viewId": "snow-scene",
+    "title": "SnowTale Desktop Snow",
+    "decorations": false,
+    "resizable": false,
+    "transparent": true,
+    "shadow": false,
+    "alwaysOnTop": true,
+    "skipTaskbar": true,
+    "windowType": "wallpaper",
+    "clickThrough": true
+  },
+  "native": {
+    "enabled": true,
+    "libDir": "lib",
+    "autoReload": false
+  },
+  "key": ["snow", "snowtale", "雪", "原生", "spritekit"],
+  "pack": {
+    "includes": [
+      "plugin.json",
+      "logo.svg",
+      "dist/index.html",
+      "LICENSE",
+      "upstream.json",
+      "lib/macOS.dylib",
+      "assets/music/Dance Of The Sugar Plum Fairies.mp3",
+      "assets/music/Deck the Halls B.mp3",
+      "assets/music/Jingle Bells.mp3",
+      "assets/music/Silent Night.mp3",
+      "assets/music/We Wish You.mp3"
+    ]
+  }
+}

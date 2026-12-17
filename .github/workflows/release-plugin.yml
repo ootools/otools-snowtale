@@ -1,0 +1,131 @@
+# SnowTale OTools 插件发布
+# 手动触发或 tag v* → macOS 构建 Swift/SpriteKit 原生视图 → 打包 .oplg →
+# GitHub Release → 可选上架插件市场。
+#
+# SnowTale 的原生视图基于 AppKit/SpriteKit，仅 macOS 可用；其余平台面板仍可
+# 打开（原生壁纸按钮会提示不支持）。因此这里只产 lib/macOS.dylib，不强行凑
+# 三平台库。上游音乐与 Panel 是纯静态资源，随包发布。
+name: release-plugin
+run-name: "SnowTale 插件${{ inputs.dry_run && '验证' || '发布' }} · ${{ inputs.display_version || github.ref_name }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      display_version:
+        description: "打包版本号（留空取 plugin.json）"
+        default: ""
+      publish_market:
+        description: "同步插件市场（dry-run 时不提交）"
+        type: boolean
+        default: false
+      dry_run:
+        description: "仅构建和校验，不创建 Release、不上架"
+        type: boolean
+        default: true
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: plugin-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  meta:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      release_tag: ${{ steps.resolve.outputs.release_tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: 解析版本
+        id: resolve
+        shell: bash
+        run: |
+          VERSION="${{ inputs.display_version }}"
+          if [ -z "$VERSION" ]; then VERSION=$(node -p "require('./plugin.json').version"); fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "release_tag=plugin-otools-snowtale-v$VERSION" >> "$GITHUB_OUTPUT"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v$VERSION" ]; then
+            echo "tag ${GITHUB_REF_NAME} 与 plugin.json 版本 v$VERSION 不一致" >&2
+            exit 1
+          fi
+
+  package:
+    needs: meta
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: 构建 Swift 原生视图（版本化 module name）
+        run: node scripts/build-native.mjs
+      - name: 打包并校验
+        run: |
+          node scripts/pack-plugin.mjs --out dist-pack --version "${{ needs.meta.outputs.version }}"
+          node scripts/verify-plugin.mjs dist-pack
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oplg
+          path: dist-pack/*
+          if-no-files-found: error
+
+  release:
+    needs: [meta, package]
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: oplg
+          path: dist-pack
+      - name: 创建 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.meta.outputs.release_tag }}
+          name: SnowTale OTools 插件 ${{ needs.meta.outputs.version }}
+          files: |
+            dist-pack/*.oplg
+            dist-pack/plugin.json
+            dist-pack/logo.svg
+            dist-pack/SHA256SUMS
+          generate_release_notes: true
+
+  publish:
+    needs: [meta, package, release]
+    if: ${{ !inputs.dry_run && (inputs.publish_market || vars.OTOOLS_PUBLISH_MARKET == 'true') }}
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@v4
+        with:
+          name: oplg
+          path: release-assets
+      - name: 发布前校验产物
+        run: node scripts/verify-plugin.mjs release-assets
+      - name: 检查市场凭证配置
+        env:
+          AUTH_MODE: pat
+          XYCLOUD_PAT: ${{ secrets.XYCLOUD_PAT }}
+          OTOOLS_MARKET_API: ${{ vars.OTOOLS_MARKET_API || 'https://otools-api.lingyun.net/api/v1/otools/plugin/publish' }}
+        run: node scripts/publish-market.mjs preflight
+      - name: 上架插件市场
+        env:
+          AUTH_MODE: pat
+          XYCLOUD_PAT: ${{ secrets.XYCLOUD_PAT }}
+          OTOOLS_MARKET_API: ${{ vars.OTOOLS_MARKET_API || 'https://otools-api.lingyun.net/api/v1/otools/plugin/publish' }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.meta.outputs.release_tag }}
+          RELEASE_VERSION: ${{ needs.meta.outputs.version }}
+          PLUGIN_MANIFEST: release-assets/plugin.json
+        run: node scripts/publish-market.mjs

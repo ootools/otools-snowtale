@@ -1,0 +1,12 @@
+{
+  "name": "otools-snowtale",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "SnowTale desktop dynamic wallpaper as an OTools plugin (Panel settings + Swift/SpriteKit native wallpaper overlay + built-in holiday music)",
+  "scripts": {
+    "build:native": "node scripts/build-native.mjs",
+    "pack": "node scripts/pack-plugin.mjs --out dist-pack && node scripts/verify-plugin.mjs dist-pack",
+    "serve": "node scripts/serve-dist.mjs 6594"
+  }
+}
