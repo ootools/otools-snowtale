@@ -163,16 +163,15 @@ import SpriteKit
         interactiveBalls?.realignToSurfaces()
     }
 
-    /// Snowball resting height: the Dock bank where it exists, otherwise the
-    /// screen bottom. Window caps are intentionally excluded—they previously
-    /// pulled every ball to the top edge and do not match the restored layout.
+    /// Snowball resting height: the Dock bank first, otherwise the full-width
+    /// ground snow bank. Window caps are intentionally excluded—they previously
+    /// pulled every ball to the top edge.
     private func snowballSurfaceY(at x: CGFloat) -> CGFloat {
-        if wallpaperMode,
-           let dock = dockScene, !dock.root.isHidden,
+        if let dock = dockScene, !dock.root.isHidden,
            let dockY = dock.surfaceY(at: x), dockY > 0 {
             return dockY
         }
-        return wallpaperMode ? 0 : (pile?.surface(at: x) ?? 0)
+        return pile?.surface(at: x) ?? 0
     }
 
     /// Upstream keeps its overlay click-through except while the pointer is
@@ -218,25 +217,14 @@ import SpriteKit
     private func rebuildPile() {
         let old = pile
         old?.remove()
-        let depth = CGFloat(appliedDriftDepth)
+        // Upstream resetGround(): a full-screen-width Pile that starts empty
+        // and grows naturally. Hiding it in wallpaper mode left the user with
+        // a clipped bottom strip instead of the continuous ground snow bank.
         let next = SnowPile(width: max(1, size.width),
-                            maxHeight: wallpaperMode ? depth * 0.54 : depth,
-                            parent: world,
-                            groundWallpaper: wallpaperMode)
-        if let old {
-            next.copySnow(from: old)
-        } else if wallpaperMode {
-            next.seedWallpaperDrift()
-        }
-        // The full-width ground bank reads as a hard strip under the Dock and
-        // buries the interactive snowballs. In wallpaper mode the Dock bank is
-        // the only visible accumulation; flakes and balls land on the Dock
-        // surface where present and on the screen bottom elsewhere.
-        if wallpaperMode {
-            next.body.isHidden = true
-            next.shade.isHidden = true
-            next.rim.isHidden = true
-        }
+                            maxHeight: CGFloat(appliedDriftDepth),
+                            parent: world)
+        next.allowMoundGrowth = true
+        if let old { next.copySnow(from: old) }
         pile = next
     }
 
@@ -330,9 +318,9 @@ import SpriteKit
                 landed += 1
             }
             flake.node.isHidden = wallpaperMode && (windowOverlay?.contains(point) ?? false)
-            let groundY = wallpaperMode ? 0 : (pile?.surface(at: point.x) ?? 0)
+            let groundY = pile?.surface(at: point.x) ?? 0
             if point.y <= groundY {
-                if accumulate, !wallpaperMode, let column = pile?.column(at: point.x) {
+                if accumulate, let column = pile?.column(at: point.x) {
                     pile?.add(at: column, amount: flake.radius * 0.16)
                     landed += 1
                 }

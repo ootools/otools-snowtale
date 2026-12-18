@@ -83,16 +83,13 @@ let snowLayers: [SnowLayer] = [
     let shade = SKShapeNode()
     let rim = SKShapeNode()
     var dirty = true
-    private let wallpaperGround: Bool
-    private var relaxThreshold: CGFloat
-    private var relaxRate: CGFloat
+    /// Upstream `Pile.allowMoundGrowth`: let the full-width ground bank grow
+    /// into continuous natural drifts instead of a clipped straight strip.
+    var allowMoundGrowth = false
 
-    init(width: CGFloat, maxHeight: CGFloat, parent: SKNode, groundWallpaper: Bool = false) {
+    init(width: CGFloat, maxHeight: CGFloat, parent: SKNode) {
         self.width = width
         self.maxHeight = maxHeight
-        self.wallpaperGround = groundWallpaper
-        self.relaxThreshold = groundWallpaper ? 3.5 : 1
-        self.relaxRate = groundWallpaper ? 0.12 : 0.3
         // Bound allocations even when a malformed host sends an extreme size.
         let count = max(1, min(16_384, Int(ceil(width / Self.columnWidth))))
         heights = Array(repeating: 0, count: count)
@@ -100,26 +97,24 @@ let snowLayers: [SnowLayer] = [
             let edge = min(CGFloat(i) + 0.5, CGFloat(count - i) - 0.5) * Self.columnWidth
             return maxHeight * min(1, edge / (maxHeight * 2.2)).squareRoot()
         }
-        // A full-width ground bank reads as a hard white bar through the
-        // wallpaper overlay. Keep it as a soft, irregular drift instead of
-        // muting the Dock/window caps that share this height map.
-        body.fillColor = NSColor(calibratedRed: 1, green: 0.985, blue: 0.955,
-                                 alpha: wallpaperGround ? 0.42 : 0.97)
+        // Exact upstream Pile palette: warm off-white body, moonlit blue
+        // shadow 1.5pt below, and a golden additive rim on real snow only.
+        body.fillColor = NSColor(calibratedRed: 1.0, green: 0.985, blue: 0.955, alpha: 0.97)
         body.strokeColor = .clear
         body.lineWidth = 0
-        body.zPosition = wallpaperGround ? 3 : 5
-        shade.fillColor = NSColor(calibratedRed: 0.52, green: 0.62, blue: 0.86,
-                                  alpha: wallpaperGround ? 0.20 : 0.9)
+        body.zPosition = 5
+        shade.fillColor = NSColor(calibratedRed: 0.52, green: 0.62, blue: 0.86, alpha: 0.9)
         shade.strokeColor = .clear
         shade.lineWidth = 0
-        shade.zPosition = wallpaperGround ? 2 : 4
+        shade.zPosition = 4
         shade.position.y = -1.5
         rim.fillColor = .clear
-        rim.strokeColor = NSColor(calibratedRed: 1, green: 0.86, blue: 0.52,
-                                  alpha: wallpaperGround ? 0.24 : 0.72)
+        rim.strokeColor = NSColor(calibratedRed: 1.0, green: 0.86, blue: 0.52, alpha: 0.72)
         rim.blendMode = .add
-        rim.lineWidth = wallpaperGround ? 1.0 : 2.2
-        rim.zPosition = wallpaperGround ? 3.1 : 5.1
+        rim.lineWidth = 2.2
+        rim.lineCap = .round
+        rim.lineJoin = .round
+        rim.zPosition = 5.1
         rim.position.y = 0.6
         parent.addChild(shade)
         parent.addChild(body)
@@ -141,7 +136,21 @@ let snowLayers: [SnowLayer] = [
         for (offset, weight) in [(0, CGFloat(1)), (-1, 0.75), (1, 0.75), (-2, 0.45), (2, 0.45), (-3, 0.2), (3, 0.2)] {
             let index = column + offset
             guard heights.indices.contains(index) else { continue }
-            heights[index] = min(caps[index], heights[index] + amount * weight)
+            let next = heights[index] + amount * weight
+            if allowMoundGrowth, next >= caps[index] * 0.94 {
+                // Upstream grows the cap itself once a column is nearly full,
+                // producing rolling drifts up to 2.3x the base thickness.
+                let wave = 0.72 + 0.28 * sin(CGFloat(index) * 0.045)
+                let ceiling = maxHeight * (1.75 + 0.55 * wave)
+                let edge = min(CGFloat(index) + 0.5,
+                               CGFloat(heights.count - index) - 0.5) * Self.columnWidth
+                let edgeT = min(1, edge / (ceiling * 1.8))
+                let grown = ceiling * edgeT.squareRoot()
+                if caps[index] < grown {
+                    caps[index] = min(grown, caps[index] + amount * weight * 0.35)
+                }
+            }
+            heights[index] = min(caps[index], next)
         }
         dirty = true
     }
@@ -159,34 +168,14 @@ let snowLayers: [SnowLayer] = [
         dirty = true
     }
 
-    /// Gives the full-width wallpaper ground a low, uneven drift instead of a
-    /// ruler-straight bar. Dock caps keep their own seeded profile.
-    func seedWallpaperDrift() {
-        guard wallpaperGround else { return }
-        for i in heights.indices {
-            let x = (CGFloat(i) + 0.5) * Self.columnWidth
-            let drift = 1.5 * sin(x * 0.011)
-                + 0.9 * sin(x * 0.029 + 1.7)
-                + 0.5 * sin(x * 0.061 + 0.4)
-            heights[i] = min(caps[i], max(0, drift + 1.2))
-        }
-        dirty = true
-    }
-
-    /// Keeps a seeded profile from being flattened by the per-frame relaxation.
-    func setRelaxation(threshold: CGFloat, rate: CGFloat) {
-        relaxThreshold = max(0.1, threshold)
-        relaxRate = max(0.01, min(1, rate))
-    }
-
     func redraw() {
         guard dirty else { return }
         dirty = false
         if heights.count > 1 {
             for i in 0..<(heights.count - 1) {
                 let difference = heights[i] - heights[i + 1]
-                if abs(difference) > relaxThreshold {
-                    let mass = (abs(difference) - relaxThreshold) * relaxRate * (difference > 0 ? 1 : -1)
+                if abs(difference) > 1.0 {
+                    let mass = (abs(difference) - 1.0) * 0.3 * (difference > 0 ? 1 : -1)
                     heights[i] = max(0, min(caps[i], heights[i] - mass))
                     heights[i + 1] = max(0, min(caps[i + 1], heights[i + 1] + mass))
                     if abs(mass) > 0.02 { dirty = true }
