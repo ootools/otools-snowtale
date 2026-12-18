@@ -759,6 +759,10 @@ final class SnowPlowRun {
     private var sweepers: [PlowSweeper] = []
     private var wait: TimeInterval = 14
     private var forceNext = false
+    /// Upstream `cleanupGraceUntil`: suppress fresh deposits while trucks run
+    /// and for a short moment after they finish, so the cleared bank cannot be
+    /// immediately repainted as a thin white strip behind the plow.
+    private var grace: TimeInterval = 0
     private var size: CGSize = .zero
     private weak var pile: SnowPile?
     private weak var dockPile: SnowPile?
@@ -798,6 +802,10 @@ final class SnowPlowRun {
     func setSpeedScale(_ value: Double) { speedScale = max(0.5, min(2.2, CGFloat(value))) }
     func trigger() { forceNext = true; wait = 0 }
 
+    /// Whether falling snow may still add to the banks. Mirrors upstream's
+    /// `!cleanupActive && t >= cleanupGraceUntil` deposit gate.
+    var allowsSnowDeposition: Bool { sweepers.isEmpty && grace <= 0 }
+
     private func finishAll() {
         for sweeper in sweepers {
             sweeper.node.removeAllActions()
@@ -806,6 +814,7 @@ final class SnowPlowRun {
         }
         sweepers.removeAll()
         forceNext = false
+        grace = 0
     }
 
     private func makeWave() -> SKShapeNode {
@@ -862,13 +871,16 @@ final class SnowPlowRun {
     }
 
     private func clearColumns(_ sweeper: PlowSweeper, front: CGFloat) {
-        let lo = min(sweeper.prevFrontX, front) - sweeper.originX
-        let hi = max(sweeper.prevFrontX, front) - sweeper.originX
-        guard hi > 0 else { return }
         let pile = sweeper.pile
+        let lo = max(0, min(sweeper.prevFrontX, front) - sweeper.originX)
+        let hi = min(pile.width, max(sweeper.prevFrontX, front) - sweeper.originX)
+        guard hi > lo else { return }
         for column in pile.heights.indices {
             let x = (CGFloat(column) + 0.5) * SnowPile.columnWidth
-            guard x >= lo, x < hi, pile.heights[column] > 0.4 else { continue }
+            // Upstream skips only empty columns. Keeping a 0.4pt tolerance here
+            // used to leave a faint, perfectly flat line after the truck had
+            // passed — exactly the "white strip" reported at the screen bottom.
+            guard x >= lo, x < hi, pile.heights[column] > 0 else { continue }
             let height = pile.heights[column]
             sweeper.waveMass = min(34, sweeper.waveMass + height * 0.5)
             for offset in -2...2 where pile.heights.indices.contains(column + offset) {
@@ -929,11 +941,25 @@ final class SnowPlowRun {
             node.run(.sequence([.fadeOut(withDuration: 0.3), .removeFromParent()]))
         }
         sweepers.remove(at: index)
-        if sweepers.isEmpty { wait = 38 }
+        if sweepers.isEmpty {
+            wait = 38
+            finishCleanup()
+        }
+    }
+
+    /// Upstream `finishCleanup()`: once the last truck leaves, every managed
+    /// bank is reset. Without this, columns left behind by frame-quantised
+    /// sweeps (or by the shallow-snow threshold) stay visible as a thin white
+    /// strip until slow snowfall happens to cover them again.
+    private func finishCleanup() {
+        grace = 1.2
+        pile?.clear()
+        dockPile?.clear()
     }
 
     func update(_ dt: TimeInterval, time: CGFloat) {
         guard enabled, size.width > 100 else { return }
+        if grace > 0 { grace = max(0, grace - dt) }
         if sweepers.isEmpty {
             wait -= dt
             guard wait <= 0 else { return }
@@ -963,7 +989,8 @@ final class SnowPlowRun {
          "speedScale": Double(speedScale),
          "runs": runs, "dockRuns": dockRuns,
          "clearedColumns": clearedColumns, "dockClearedColumns": dockClearedColumns,
-         "contacts": contacts]
+         "contacts": contacts, "deposit": allowsSnowDeposition,
+         "grace": Double(grace)]
     }
 
     func remove() { finishAll(); root.removeAllChildren(); root.removeFromParent() }

@@ -329,7 +329,11 @@ import SpriteKit
         }
         updateMouseCapture()
         let gust = 14 * sin(time * 0.11) + 9 * sin(time * 0.37 + 1.3) + 6 * sin(time * 0.9 + 0.4)
-        let accumulate = SnowSettings.shared.accumulation
+        // Upstream stops depositing while a cleanup run is active and for a
+        // short grace period afterwards. Otherwise falling snow immediately
+        // repaints the columns the truck just cleared, leaving a thin white
+        // strip behind it.
+        let accumulate = SnowSettings.shared.accumulation && (plow?.allowsSnowDeposition ?? true)
         for flake in flakes {
             var point = flake.node.position
             let previousY = point.y
