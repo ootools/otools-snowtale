@@ -80,6 +80,25 @@ import SpriteKit
                 let rect = dock.currentDockRect()
                 return rect.width > 40 ? rect : nil
             }
+            // Ordered like upstream: Dock first, then the full-width ground.
+            // Each surface carries its own height map so rolling balls can
+            // attach, absorb snow, and chain-push in scene coordinates.
+            balls.setSurfacesProvider { [weak self] in
+                guard let self else { return [] }
+                var result: [SnowInteractiveBalls.Surface] = []
+                if let dock = self.dockScene, !dock.root.isHidden,
+                   let dockPile = dock.dockPile(), dockPile.width > 40 {
+                    result.append(SnowInteractiveBalls.Surface(
+                        id: 1, pile: dockPile,
+                        minX: dock.dockPileOriginX(), topY: dock.dockPileTopY(),
+                        isGround: false))
+                }
+                if let ground = self.pile {
+                    result.append(SnowInteractiveBalls.Surface(
+                        id: 2, pile: ground, minX: 0, topY: 0, isGround: true))
+                }
+                return result
+            }
             syncDockGeometry()
             snowPlow.setSweepObserver { [weak men, weak cast] x, y, _ in
                 men?.dodge(near: x, surfaceY: y)
@@ -289,6 +308,13 @@ import SpriteKit
         windowOverlay?.update(time: time)
         interactiveBalls?.update(dt: TimeInterval(dt)) { [weak self] x in
             self?.snowballSurfaceY(at: x) ?? 0
+        }
+        // Upstream reads the global pointer each frame: rolling into snow works
+        // even while the overlay is click-through (no view mouse events).
+        if let window = view?.window {
+            let screenPoint = NSEvent.mouseLocation
+            let local = window.convertFromScreen(NSRect(origin: screenPoint, size: .zero)).origin
+            interactiveBalls?.roll(at: local)
         }
         updateMouseCapture()
         let gust = 14 * sin(time * 0.11) + 9 * sin(time * 0.37 + 1.3) + 6 * sin(time * 0.9 + 0.4)

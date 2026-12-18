@@ -235,6 +235,10 @@ final class SnowDockScene {
     /// Local x of the Dock pile height map in scene coordinates.
     func dockPileOriginX() -> CGFloat { pileHolder.position.x }
 
+    /// Absolute scene y of the Dock pile base. Rolling balls rest at
+    /// `topY + columnHeight + radius - 1.5`, exactly like upstream `Pile.topY`.
+    func dockPileTopY() -> CGFloat { pileHolder.position.y }
+
     /// Absolute scene y of the Dock snow surface at a scene x, if the column
     /// belongs to the Dock pill. Mirrors upstream's dock-first landing test.
     func surfaceY(at x: CGFloat) -> CGFloat? {

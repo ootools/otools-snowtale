@@ -132,6 +132,24 @@ let snowLayers: [SnowLayer] = [
         return heights[column]
     }
 
+    /// Upstream `roll()`: a ball rolling across a pile takes a fraction of each
+    /// column's height and grows by the collected snow area. Returns the total
+    /// height removed so the caller can grow the ball radius.
+    @discardableResult
+    func take(from localX: CGFloat, to localTo: CGFloat, fraction: CGFloat) -> CGFloat {
+        guard let first = column(at: max(0, localX)),
+              let last = column(at: min(width - 0.1, localTo)), first <= last else { return 0 }
+        let f = max(0, min(1, fraction))
+        var collected: CGFloat = 0
+        for column in first...last {
+            let amount = heights[column] * f
+            heights[column] -= amount
+            collected += amount
+        }
+        dirty = true
+        return collected
+    }
+
     func add(at column: Int, amount: CGFloat) {
         for (offset, weight) in [(0, CGFloat(1)), (-1, 0.75), (1, 0.75), (-2, 0.45), (2, 0.45), (-3, 0.2), (3, 0.2)] {
             let index = column + offset
