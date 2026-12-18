@@ -76,7 +76,7 @@ let snowLayers: [SnowLayer] = [
 @MainActor final class SnowPile {
     static let columnWidth: CGFloat = 3
     let width: CGFloat
-    let maxHeight: CGFloat
+    var maxHeight: CGFloat
     var heights: [CGFloat]
     var caps: [CGFloat]
     let body = SKShapeNode()
@@ -185,6 +185,25 @@ let snowLayers: [SnowLayer] = [
         return CGFloat(x & 0xFFFF) / 65535.0
     }
 
+    /// Upstream `updateMaxH()`: change the drift depth in place. Rebuilding a
+    /// fresh pile and copying raw heights left stale, thicker seed columns at
+    /// one end (a visible "two pieces joined" step). Instead recompute the caps
+    /// for the new depth and scale existing snow proportionally, so the whole
+    /// bank grows/shrinks smoothly with no seam.
+    func updateMaxHeight(_ newMaxHeight: CGFloat) {
+        let ratio = maxHeight > 0 ? newMaxHeight / maxHeight : 1
+        maxHeight = newMaxHeight
+        let count = heights.count
+        caps = (0..<count).map { i -> CGFloat in
+            let edge = min(CGFloat(i) + 0.5, CGFloat(count - i) - 0.5) * Self.columnWidth
+            return newMaxHeight * min(1, edge / (newMaxHeight * 2.2)).squareRoot()
+        }
+        for i in heights.indices {
+            heights[i] = min(caps[i], heights[i] * ratio)
+        }
+        dirty = true
+    }
+
     func seedNaturalDrift() {
         let count = heights.count
         guard count > 1 else { return }
@@ -201,7 +220,9 @@ let snowLayers: [SnowLayer] = [
                 let n1 = Self.noiseHash(i0 &+ 1)
                 h += (n0 + (n1 - n0) * s) * amp
             }
-            heights[i] = min(caps[i], max(0, h * maxHeight * 0.62))
+            // Keep the seed low: it is only an anti-flat baseline. Upstream
+            // starts from an empty height map; a tall seed read as "too thick".
+            heights[i] = min(caps[i], max(0, h * maxHeight * 0.30))
         }
         dirty = true
     }

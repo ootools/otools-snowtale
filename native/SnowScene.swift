@@ -67,7 +67,6 @@ import SpriteKit
             reindeerTeam = team
             snowmen = men
             plow = snowPlow
-            snowPlow.setWallpaperMode(wallpaperMode)
             cannon = battery
             buddies = cast
             windowOverlay = overlay
@@ -252,6 +251,18 @@ import SpriteKit
         pile = next
     }
 
+    /// Drift depth changes in place (upstream `updateMaxH`): scale the existing
+    /// bank to the new depth instead of rebuilding. Rebuild + raw copy keeps a
+    /// stale seed profile at one end and reads as two joined pieces.
+    private func setPileDepth(_ depth: Int) {
+        appliedDriftDepth = depth
+        if let pile {
+            pile.updateMaxHeight(CGFloat(depth))
+        } else {
+            rebuildPile()
+        }
+    }
+
     private func reset(_ flake: SnowFlake, y: CGFloat? = nil) {
         let r = CGFloat.random(in: 0...1)
         let index = r < 0.28 ? 0 : (r < 0.62 ? 1 : 2)
@@ -415,8 +426,7 @@ import SpriteKit
         dockScene?.setTrees(enabled: settings.treeEnabled, placement: settings.treePlacement)
         dockScene?.setDriftDepth(settings.driftDepth)
         if appliedDriftDepth != settings.driftDepth {
-            appliedDriftDepth = settings.driftDepth
-            rebuildPile()
+            setPileDepth(settings.driftDepth)
             plow?.setPile(pile)
         }
         syncDockGeometry()

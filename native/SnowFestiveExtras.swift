@@ -766,7 +766,6 @@ final class SnowPlowRun {
     private var dockOriginX: CGFloat = 0
     private var onSweep: ((CGFloat, CGFloat, Bool) -> Void)?
     private var enabled = true
-    private var wallpaperMode = false
     private var style = 0
     private var speedScale: CGFloat = 1
     private(set) var runs: UInt64 = 0
@@ -795,10 +794,6 @@ final class SnowPlowRun {
         enabled = on
         if !on { finishAll() }
     }
-    func setWallpaperMode(_ on: Bool) {
-        wallpaperMode = on
-        if on { finishAll() }
-    }
     func setStyle(_ next: Int) { style = max(0, min(3, next)) }
     func setSpeedScale(_ value: Double) { speedScale = max(0.5, min(2.2, CGFloat(value))) }
     func trigger() { forceNext = true; wait = 0 }
@@ -826,9 +821,10 @@ final class SnowPlowRun {
     private func startCleanup() {
         let groundReady = pile?.heights.contains(where: { $0 > 0.5 }) ?? false
         let dockReady = dockPile?.heights.contains(where: { $0 > 0.5 }) ?? false
-        // The wallpaper has no visible ground bank; a ground sweeper would draw
-        // a moving white wave along the very bottom edge of the screen.
-        if !wallpaperMode, let pile, groundReady || forceNext {
+        // Upstream clears the full-width ground bank with a sweeper once it
+        // fills up. The "bottom white line" came from a hidden/residual pile,
+        // not from the truck, so the ground run stays enabled in wallpaper mode.
+        if let pile, groundReady || forceNext {
             let scale: CGFloat = 0.9
             let vehicle = makeSnowplow(style: style)
             vehicle.position = CGPoint(x: -60, y: 2)
