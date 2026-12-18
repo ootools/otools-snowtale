@@ -86,6 +86,15 @@ let snowLayers: [SnowLayer] = [
     /// Upstream `Pile.allowMoundGrowth`: let the full-width ground bank grow
     /// into continuous natural drifts instead of a clipped straight strip.
     var allowMoundGrowth = false
+    /// Upstream `Pile.dockGapZone`: the physical gap between the Dock and the
+    /// screen edge can only hold a shallow layer; without this cap the ground
+    /// bank grows into the flat white band visible under every Dock icon.
+    struct DockGapZone: Equatable {
+        let minX: CGFloat
+        let maxX: CGFloat
+        let maxH: CGFloat
+    }
+    var dockGapZone: DockGapZone?
 
     init(width: CGFloat, maxHeight: CGFloat, parent: SKNode) {
         self.width = width
@@ -155,7 +164,11 @@ let snowLayers: [SnowLayer] = [
             let index = column + offset
             guard heights.indices.contains(index) else { continue }
             let next = heights[index] + amount * weight
-            if allowMoundGrowth, next >= caps[index] * 0.94 {
+            let inGap = dockGapZone.map {
+                let x = (CGFloat(index) + 0.5) * Self.columnWidth
+                return x >= $0.minX && x <= $0.maxX
+            } ?? false
+            if allowMoundGrowth, !inGap, next >= caps[index] * 0.94 {
                 // Upstream grows the cap itself once a column is nearly full,
                 // producing rolling drifts up to 2.3x the base thickness.
                 let wave = 0.72 + 0.28 * sin(CGFloat(index) * 0.045)
@@ -198,10 +211,30 @@ let snowLayers: [SnowLayer] = [
             let edge = min(CGFloat(i) + 0.5, CGFloat(count - i) - 0.5) * Self.columnWidth
             return newMaxHeight * min(1, edge / (newMaxHeight * 2.2)).squareRoot()
         }
+        applyDockGapCap()
         for i in heights.indices {
             heights[i] = min(caps[i], heights[i] * ratio)
         }
         dirty = true
+    }
+
+    /// Re-clamps caps and existing snow under the Dock to the shallow gap.
+    func applyDockGapCap() {
+        guard let gap = dockGapZone else { return }
+        var changed = false
+        for i in heights.indices {
+            let x = (CGFloat(i) + 0.5) * Self.columnWidth
+            guard x >= gap.minX && x <= gap.maxX else { continue }
+            if caps[i] > gap.maxH {
+                caps[i] = gap.maxH
+                changed = true
+            }
+            if heights[i] > caps[i] {
+                heights[i] = caps[i]
+                changed = true
+            }
+        }
+        if changed { dirty = true }
     }
 
     func seedNaturalDrift() {
@@ -224,6 +257,7 @@ let snowLayers: [SnowLayer] = [
             // starts from an empty height map; a tall seed read as "too thick".
             heights[i] = min(caps[i], max(0, h * maxHeight * 0.30))
         }
+        applyDockGapCap()
         dirty = true
     }
 

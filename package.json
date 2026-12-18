@@ -1,6 +1,6 @@
 {
   "name": "otools-snowtale",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "private": true,
   "type": "module",
   "description": "SnowTale desktop dynamic wallpaper as an OTools plugin (Panel settings + Swift/SpriteKit native wallpaper overlay + built-in holiday music)",

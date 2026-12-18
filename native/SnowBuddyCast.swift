@@ -313,6 +313,7 @@ final class SnowBuddyCast {
     private var dockPileOriginX: CGFloat = 0
     private var enabled = true
     private(set) var spawned: UInt64 = 0
+    private(set) var hits: UInt64 = 0
 
     init(size: CGSize) {
         root.zPosition = 8.5
@@ -510,10 +511,22 @@ final class SnowBuddyCast {
             guard hypot(buddy.node.position.x - point.x,
                         buddy.node.position.y + 10 - point.y) <= radius else { continue }
             var reacting = buddy
-            reacting.vy = 180
+            reacting.vy = 210
             reacting.falling = true
+            // Animate the inner scaler so the root's ±0.72 facing xScale stays
+            // intact; the squash/stretch reads as an unmistakable "bonk".
+            let scaler = buddy.node.children.first
+            let baseX = scaler?.xScale ?? 1
+            let baseY = scaler?.yScale ?? 1
+            scaler?.removeAllActions()
+            let squash: SKAction = .scaleX(to: baseX * 1.16, y: baseY * 0.82, duration: 0.06)
+            let stretch: SKAction = .scaleX(to: baseX * 0.93, y: baseY * 1.12, duration: 0.10)
+            let settle: SKAction = .scaleX(to: baseX, y: baseY, duration: 0.12)
+            scaler?.run(.sequence([squash, stretch, settle]))
+            buddy.paw.zRotation += 0.35
             buddies[index] = reacting
-            xBurst(in: root, at: point, count: 8, radius: 2.2, z: 11)
+            hits += 1
+            xBurst(in: root, at: point, count: 11, radius: 2.4, z: 11)
             return true
         }
         return false
@@ -522,6 +535,7 @@ final class SnowBuddyCast {
     func snapshot() -> [String: Any] {
         ["enabled": enabled, "counts": counts, "buddies": buddies.count,
          "kinds": SnowBuddyKind.allCases.map(\.rawValue), "spawned": spawned,
+         "hits": hits,
          "positions": buddies.map { [$0.node.position.x, $0.node.position.y] }]
     }
 

@@ -335,6 +335,7 @@ final class SnowStatusController: NSObject {
                 "settingsOpen": firstSettingsView() != nil,
                 "settings": SnowSettings.shared.snapshot(),
                 "music": SnowMusic.shared.snapshot(),
+                "impactSfx": SnowImpactAudio.shared.snapshot(),
                 "scene": scene?.snapshot() ?? [:], "module": moduleToken,
                 "hotReplacement": "versioned-classes"]
     }
@@ -546,6 +547,7 @@ private func dispatch(_ request: [String: Any]) -> [String: Any] {
             }
             SnowStatusController.shared.remove()
             _ = SnowMusic.shared.action(["action": "stop"])
+            SnowImpactAudio.shared.shutdown()
             return ["stopped": true, "live": 0, "module": SnowRuntime.moduleToken]
         }
         guard (state["stopped"] as? Bool) == true else {

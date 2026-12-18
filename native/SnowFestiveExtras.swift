@@ -475,6 +475,7 @@ final class SnowmanFight {
     private(set) var built: UInt64 = 0
     private(set) var tosses: UInt64 = 0
     private(set) var dodges: UInt64 = 0
+    private(set) var hits: UInt64 = 0
 
     init(size: CGSize) {
         root.zPosition = 8
@@ -632,11 +633,22 @@ final class SnowmanFight {
             guard hypot(item.node.position.x - point.x, item.node.position.y + 14 - point.y) <= radius else { continue }
             if !item.falling {
                 var reacting = item
-                reacting.vy = 180
+                reacting.vy = 210
                 reacting.falling = true
+                let baseX = item.node.xScale
+                let baseY = item.node.yScale
+                item.node.removeAllActions()
+                item.node.zRotation += 0.12
+                item.node.run(.sequence([
+                    .scaleX(to: baseX * 1.14, y: baseY * 0.84, duration: 0.06),
+                    .scaleX(to: baseX * 0.94, y: baseY * 1.10, duration: 0.10),
+                    .scaleX(to: baseX, y: baseY, duration: 0.12),
+                    .rotate(toAngle: 0, duration: 0.10),
+                ]))
                 snowmen[index] = reacting
             }
-            xBurst(in: root, at: point, count: 10, radius: 2.4, z: 10)
+            hits += 1
+            xBurst(in: root, at: point, count: 12, radius: 2.6, z: 10)
             return true
         }
         return false
@@ -644,7 +656,7 @@ final class SnowmanFight {
 
     func snapshot() -> [String: Any] {
         ["enabled": enabled, "snowmen": snowmen.count, "flyingBalls": balls.count,
-         "built": built, "tosses": tosses, "dodges": dodges]
+         "built": built, "tosses": tosses, "dodges": dodges, "hits": hits]
     }
 
     func remove() {

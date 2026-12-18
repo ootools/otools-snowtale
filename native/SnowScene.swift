@@ -114,7 +114,12 @@ import SpriteKit
                 fired: { [weak cast] index in cast?.animateCannonShooter(index) }
             )
             battery.setHitHandler { [weak men, weak cast] point in
-                (men?.hit(at: point) ?? false) || (cast?.hit(at: point) ?? false)
+                // Evaluate both: a cannonball can clip a buddy and a snowman
+                // in the same frame, and the hit sound should play once.
+                let hitSnowman = men?.hit(at: point) ?? false
+                let hitBuddy = cast?.hit(at: point) ?? false
+                if hitSnowman || hitBuddy { SnowImpactAudio.shared.playHit() }
+                return hitSnowman || hitBuddy
             }
             world.addChild(dock.root)
             world.addChild(lights.root)
@@ -178,6 +183,18 @@ import SpriteKit
         buddies?.setDockRect(rect)
         buddies?.setDockPile(dockScene?.dockPile(),
                              originX: dockScene?.dockPileOriginX() ?? 0)
+        // Upstream caps the ground bank under the Dock to the physical
+        // screen-edge gap. Without it, flakes landing on the Dock also feed
+        // the ground pile at the same x and build a flat white band there.
+        let gap: SnowPile.DockGapZone? = rect.width > 40
+            ? SnowPile.DockGapZone(minX: rect.minX, maxX: rect.maxX,
+                                   maxH: max(5.5, rect.minY + 0.5))
+            : nil
+        if let pile, pile.dockGapZone != gap {
+            pile.dockGapZone = gap
+            // Recomputes the base caps, then re-applies the new gap cap.
+            pile.updateMaxHeight(pile.maxHeight)
+        }
         interactiveBalls?.realignToSurfaces()
     }
 
@@ -469,6 +486,7 @@ import SpriteKit
     func snapshot() -> [String: Any] {
         ["frames": frames, "clicks": clicks, "landed": landed, "flakes": flakes.count,
          "snowMass": pile?.heights.reduce(0, +) ?? 0,
+         "dockGap": pile?.dockGapZone.map { [$0.minX, $0.maxX, $0.maxH] } ?? [],
          "size": [size.width, size.height], "wind": windBias, "stopped": stopped,
          "backdrop": backdrop != nil, "wallpaper": wallpaperMode,
          "dock": dockScene?.snapshot() ?? [:] ,
