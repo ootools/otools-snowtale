@@ -1,8 +1,9 @@
 // Holiday music adapted from SnowTale Sources/Audio.swift at
 // 55524ebb2b6dee7c82551109753477957b56e139; MIT code, CC BY 4.0 audio.
-// Built-in tracks come from the validated plugin directory; local tracks are
-// chosen through the host's generic file picker and persisted under a
-// plugin-namespaced UserDefaults key (no global state or cross-plugin access).
+// Built-in tracks come from the validated plugin directory. Local tracks are
+// selected by the Panel through the host file picker, persisted by the Panel in
+// the shared plugin-data store, and pushed here as in-memory paths. The native
+// layer deliberately touches neither UserDefaults nor the encrypted store.
 import AVFoundation
 import Foundation
 
@@ -18,8 +19,7 @@ final class SnowMusic: NSObject, AVAudioPlayerDelegate {
         let isLocal: Bool
     }
 
-    private static let localPathsKey = "otools.snowtale.localMusicPaths"
-    private static let localExtensions: Set<String> = ["mp3", "m4a", "wav", "aiff"]
+    private static let localExtensions: Set<String> = ["mp3", "m4a", "wav", "aiff", "aif"]
 
     private static let definitions: [(file: String, title: String)] = [
         ("We Wish You.mp3", "We Wish You a Merry Christmas"),
@@ -36,6 +36,7 @@ final class SnowMusic: NSObject, AVAudioPlayerDelegate {
     private(set) var volume: Float = 0.68
     private var player: AVAudioPlayer?
     private var configuredRoot: String?
+    private var localPaths: [String] = []
 
     private override init() {
         super.init()
@@ -68,7 +69,7 @@ final class SnowMusic: NSObject, AVAudioPlayerDelegate {
                                   isLocal: false))
             }
         }
-        for path in Self.storedLocalPaths() where fm.fileExists(atPath: path) {
+        for path in localPaths where fm.fileExists(atPath: path) {
             let url = URL(fileURLWithPath: path)
             next.append(Self.localTrack(for: url))
         }
@@ -80,8 +81,17 @@ final class SnowMusic: NSObject, AVAudioPlayerDelegate {
         }
     }
 
-    private static func storedLocalPaths() -> [String] {
-        UserDefaults.standard.stringArray(forKey: localPathsKey) ?? []
+    /// The Panel owns persistence (shared plugin-data store) and restores the
+    /// paths here on startup. The native layer keeps only in-memory URLs.
+    func setLocalPaths(_ paths: [String]) {
+        let fm = FileManager.default
+        let valid = paths.filter { path in
+            Self.localExtensions.contains((path as NSString).pathExtension.lowercased())
+                && fm.fileExists(atPath: path)
+        }
+        guard valid != localPaths else { return }
+        localPaths = Array(valid.prefix(64))
+        rebuildTracks()
     }
 
     private static func localTrack(for url: URL) -> Track {
@@ -92,27 +102,28 @@ final class SnowMusic: NSObject, AVAudioPlayerDelegate {
               isLocal: true)
     }
 
-    /// Adds host-selected local audio files, de-duplicates by path, persists
-    /// them, and starts the first newly added track. Empty input is a cancel.
+    /// Merges Panel-provided paths into the in-memory collection and starts
+    /// the first newly added track. Persistence is the Panel's responsibility.
     @discardableResult
-    func importLocal(paths: [String]) -> [String: Any] {
+    func addLocal(paths: [String]) -> [String: Any] {
         guard !paths.isEmpty else { return snapshot() }
-        var existing = Set(tracks.compactMap { $0.url?.path })
-        var added: [Track] = []
+        var existing = Set(localPaths)
+        var added: [String] = []
         for raw in paths {
             let url = URL(fileURLWithPath: raw)
             guard Self.localExtensions.contains(url.pathExtension.lowercased()),
                   FileManager.default.fileExists(atPath: url.path),
                   !existing.contains(url.path) else { continue }
             existing.insert(url.path)
-            added.append(Self.localTrack(for: url))
-            if tracks.count + added.count >= 64 { break }
+            added.append(url.path)
+            if localPaths.count + added.count >= 64 { break }
         }
         guard !added.isEmpty else { return snapshot() }
-        tracks.append(contentsOf: added)
-        UserDefaults.standard.set(tracks.filter { $0.isLocal }.compactMap { $0.url?.path },
-                                  forKey: Self.localPathsKey)
-        currentIndex = tracks.count - added.count
+        localPaths.append(contentsOf: added)
+        rebuildTracks()
+        if let index = tracks.firstIndex(where: { $0.url?.path == added[0] }) {
+            currentIndex = index
+        }
         playCurrent()
         return snapshot()
     }
@@ -132,6 +143,7 @@ final class SnowMusic: NSObject, AVAudioPlayerDelegate {
             "shuffle": shuffle,
             "volume": volume,
             "localCount": tracks.filter { $0.isLocal }.count,
+            "localPaths": localPaths,
         ]
     }
 

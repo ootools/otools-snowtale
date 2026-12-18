@@ -202,9 +202,40 @@
 
   <script>
     const SNOW_UUID = 'otools-snowtale';
+    const MUSIC_TYPE = 'snowtale.localMusic.v1';
+    const MUSIC_ID = 'default';
     const $ = (id) => document.getElementById(id);
     const statusEl = $('status');
     let applying = false;
+
+    // 面板用宿主统一数据架构持久化本地音乐路径（与原生的 UserDefaults 解耦）。
+    // 无 apiVersion/data 时优雅降级：只在本次会话内保留导入的曲目。
+    function dataApi() {
+      const api = window.otools && window.otools.data;
+      return api && typeof api.get === 'function' && typeof api.put === 'function' ? api : null;
+    }
+    async function loadLocalPaths() {
+      const api = dataApi();
+      if (!api) return [];
+      try {
+        const row = await api.get({ type: MUSIC_TYPE, id: MUSIC_ID });
+        if (!row || row.deleted || !Array.isArray(row.data)) return [];
+        return row.data.filter((p) => typeof p === 'string');
+      } catch { return []; }
+    }
+    async function saveLocalPaths(paths) {
+      const api = dataApi();
+      if (!api) return false;
+      try {
+        const current = await api.get({ type: MUSIC_TYPE, id: MUSIC_ID });
+        await api.put({
+          type: MUSIC_TYPE, id: MUSIC_ID, data: paths,
+          expectedRevision: current ? current.revision : 0,
+          recreate: current ? current.deleted === true : false,
+        });
+        return true;
+      } catch { return false; }
+    }
 
     // 与 plugin.json 的 nativeWindow 保持一致；面板通过通用 openNative 启动原生窗口。
     const WALLPAPER_OPTIONS = {
@@ -385,6 +416,10 @@
     async function refresh() {
       try {
         renderSettings(unwrap(await invoke('settings')));
+        // Panel 是持久化 owner：先从统一数据架构恢复路径，再让 native 只持有内存状态。
+        const paths = await loadLocalPaths();
+        // 旧版 native 没有 setLocalPaths；降级为只显示内置曲目，不让整个面板失效。
+        try { await invoke('setLocalPaths', { paths }); } catch { /* legacy provider */ }
         renderMusic(unwrap(await invoke('music')));
         setStatus('已连接 SnowTale');
       } catch (error) {
@@ -462,17 +497,26 @@
     $('shuffle').onclick = () => runMusic('shuffle');
     $('importMusic').onclick = async () => {
       try {
-        const result = unwrap(await invoke('importMusic'));
-        if (!result || !result.requestId) throw new Error('宿主不支持文件选择');
-        setStatus('已打开本地歌曲选择框');
-        // The native picker is modal; this loop resumes after it closes.
-        for (let i = 0; i < 30; i++) {
-          await new Promise((resolve) => setTimeout(resolve, 250));
-          const before = document.querySelectorAll('#tracks .track').length;
-          renderMusic(unwrap(await invoke('music')));
-          if (document.querySelectorAll('#tracks .track').length !== before) break;
+        const api = window.otools;
+        if (!api || typeof api.pickFiles !== 'function') {
+          throw new Error('当前宿主不支持文件选择，请升级 OTools');
         }
-        setStatus('本地歌曲已更新');
+        const picked = await api.pickFiles({
+          multiple: true,
+          title: '选择本地圣诞歌曲',
+          filters: [{ name: '音频文件', extensions: ['mp3', 'm4a', 'wav', 'aiff', 'aif'] }],
+        });
+        const paths = (picked || []).filter((p) => typeof p === 'string' && p);
+        if (!paths.length) { setStatus('未选择文件'); return; }
+        setStatus('正在导入本地歌曲…');
+        // native 负责过滤扩展名/存在性/数量并返回实际生效的路径，Panel 据此持久化。
+        const snapshot = unwrap(await invoke('musicAction', { action: 'addLocal', paths }));
+        const effective = snapshot && Array.isArray(snapshot.localPaths)
+          ? snapshot.localPaths : paths;
+        const saved = await saveLocalPaths(effective);
+        renderMusic(snapshot);
+        setStatus('已导入 ' + paths.length + ' 首本地歌曲'
+          + (saved ? '' : '（未能持久化，重启后可能丢失）'));
       } catch (error) {
         setStatus('导入失败：' + errorText(error), true);
       }

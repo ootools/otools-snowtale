@@ -471,24 +471,19 @@ private func dispatch(_ request: [String: Any]) -> [String: Any] {
     case "musicAction":
         return main { () -> [String: Any] in
             SnowMusic.shared.configure(pluginDir: request["pluginDir"] as? String)
+            if payload["action"] as? String == "addLocal" {
+                return SnowMusic.shared.addLocal(paths: (payload["paths"] as? [String]) ?? [])
+            }
             return SnowMusic.shared.action(payload)
         }
-    case "importMusic":
-        // Local file selection is a generic host capability; the plugin only
-        // supplies the accepted audio extensions and persists the result.
-        let id: UInt64 = main {
+    case "setLocalPaths":
+        // The Panel owns persistence and file selection; the native provider
+        // only receives the resulting paths to build in-memory tracks.
+        return ["ok": true, "data": main { () -> [String: Any] in
             SnowMusic.shared.configure(pluginDir: request["pluginDir"] as? String)
-            return SnowRuntime.requestHostData(
-                action: "files.open",
-                payload: ["extensions": ["mp3", "m4a", "wav", "aiff"], "multiple": true]
-            ) { result in
-                guard result["ok"] as? Bool == true else { return }
-                let data = result["data"] as? [String: Any]
-                let paths = (data?["paths"] as? [String]) ?? []
-                _ = SnowMusic.shared.importLocal(paths: paths)
-            }
-        }
-        return ["ok": true, "data": ["requestId": id]]
+            SnowMusic.shared.setLocalPaths((payload["paths"] as? [String]) ?? [])
+            return SnowMusic.shared.snapshot()
+        }]
     case "openSettings":
         return ["ok": true, "data": ["requestId": main { SnowRuntime.requestSettingsFromFirstView() }]]
     case "openHostSettings":
