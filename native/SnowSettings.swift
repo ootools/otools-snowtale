@@ -31,7 +31,7 @@ final class SnowSettings {
     private(set) var clickThrough: Bool = true
     private(set) var alwaysOnTop: Bool = true
     private(set) var follow: SnowFollowTarget = .none
-    private(set) var spaceBehavior: SnowSpaceBehavior = .all
+    private(set) var spaceBehavior: SnowSpaceBehavior = .desktop
     private(set) var dockScene: Bool = true
     private(set) var buddies: Bool = true
     private(set) var garlands: Bool = true
@@ -40,9 +40,10 @@ final class SnowSettings {
     private(set) var snowmen: Bool = true
     private(set) var snowballFight: Bool = true
     private(set) var snowplow: Bool = true
-    private(set) var windowTopSnow: Bool = true
-    private(set) var windowGarlands: Bool = true
+    private(set) var windowTopSnow: Bool = false
+    private(set) var windowGarlands: Bool = false
     private(set) var interactiveSnowballs: Bool = true
+    private(set) var impactSound: Bool = false
 
     // Remaining portable SnowTale configuration knobs.
     private(set) var flakeSize: Double = 1
@@ -53,7 +54,7 @@ final class SnowSettings {
     private(set) var plowStyle: Int = 0
     private(set) var plowSpeed: Double = 1
     private(set) var garlandTwinkle: Double = 0.45
-    private(set) var reindeerInterval: Int = 600
+    private(set) var reindeerInterval: Int = 60
     private(set) var santaWithReindeer: Bool = true
     private(set) var saveBattery: Bool = false
 
@@ -92,6 +93,7 @@ final class SnowSettings {
             "windowTopSnow": windowTopSnow,
             "windowGarlands": windowGarlands,
             "interactiveSnowballs": interactiveSnowballs,
+            "impactSound": impactSound,
             "flakeSize": flakeSize,
             "driftDepth": driftDepth,
             "buddyCounts": buddyCounts,
@@ -113,7 +115,7 @@ final class SnowSettings {
             "clickThrough", "alwaysOnTop", "follow", "spaceBehavior",
             "dockScene", "buddies", "garlands", "garlandPreset", "flyingSleigh",
             "snowmen", "snowballFight", "snowplow",
-            "windowTopSnow", "windowGarlands", "interactiveSnowballs",
+            "windowTopSnow", "windowGarlands", "interactiveSnowballs", "impactSound",
             "flakeSize", "driftDepth", "buddyCounts", "treeEnabled",
             "treePlacement", "plowStyle", "plowSpeed", "garlandTwinkle",
             "reindeerInterval", "santaWithReindeer", "saveBattery",
@@ -141,6 +143,7 @@ final class SnowSettings {
         var windowTopSnow = self.windowTopSnow
         var windowGarlands = self.windowGarlands
         var interactiveSnowballs = self.interactiveSnowballs
+        var impactSound = self.impactSound
         var flakeSize = self.flakeSize
         var driftDepth = self.driftDepth
         var buddyCounts = self.buddyCounts
@@ -243,6 +246,10 @@ final class SnowSettings {
             guard let value = SnowSettings.flag(raw) else { return .failure("invalidInteractiveSnowballs") }
             interactiveSnowballs = value
         }
+        if let raw = patch["impactSound"] {
+            guard let value = SnowSettings.flag(raw) else { return .failure("invalidImpactSound") }
+            impactSound = value
+        }
         if let raw = patch["flakeSize"] {
             guard let value = SnowSettings.number(raw), value.isFinite,
                   (0.55...1.65).contains(value) else { return .failure("invalidFlakeSize") }
@@ -334,6 +341,7 @@ final class SnowSettings {
         if windowTopSnow != self.windowTopSnow { self.windowTopSnow = windowTopSnow; changed.insert("windowTopSnow") }
         if windowGarlands != self.windowGarlands { self.windowGarlands = windowGarlands; changed.insert("windowGarlands") }
         if interactiveSnowballs != self.interactiveSnowballs { self.interactiveSnowballs = interactiveSnowballs; changed.insert("interactiveSnowballs") }
+        if impactSound != self.impactSound { self.impactSound = impactSound; changed.insert("impactSound") }
         if flakeSize != self.flakeSize { self.flakeSize = flakeSize; changed.insert("flakeSize") }
         if driftDepth != self.driftDepth { self.driftDepth = driftDepth; changed.insert("driftDepth") }
         if buddyCounts != self.buddyCounts { self.buddyCounts = buddyCounts; changed.insert("buddyCounts") }
@@ -360,7 +368,7 @@ final class SnowSettings {
         clickThrough = true
         alwaysOnTop = true
         follow = .none
-        spaceBehavior = .all
+        spaceBehavior = .desktop
         dockScene = true
         buddies = true
         garlands = true
@@ -369,9 +377,10 @@ final class SnowSettings {
         snowmen = true
         snowballFight = true
         snowplow = true
-        windowTopSnow = true
-        windowGarlands = true
+        windowTopSnow = false
+        windowGarlands = false
         interactiveSnowballs = true
+        impactSound = false
         flakeSize = 1
         driftDepth = 24
         buddyCounts = [1, 1, 1, 1, 1, 1]
@@ -380,7 +389,7 @@ final class SnowSettings {
         plowStyle = 0
         plowSpeed = 1
         garlandTwinkle = 0.45
-        reindeerInterval = 600
+        reindeerInterval = 60
         santaWithReindeer = true
         saveBattery = false
         for callback in listeners.values { callback(self) }

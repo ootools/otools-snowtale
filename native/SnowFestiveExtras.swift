@@ -204,8 +204,10 @@ private func makeSantaSleigh() -> SKNode {
 final class SnowReindeerTeam {
     let root = SKNode()
     private var vehicle: SKNode?
-    private var wait: TimeInterval = 8
-    private var interval: TimeInterval = 600
+    private var elapsed: TimeInterval = 0
+    private var lastStart: TimeInterval?
+    private var firstDelay: TimeInterval = 8
+    private var interval: TimeInterval = 60
     private var size: CGSize = .zero
     private var enabled = true
     private var santaVisible = true
@@ -219,42 +221,69 @@ final class SnowReindeerTeam {
     func resize(_ next: CGSize) { size = next }
 
     func setEnabled(_ next: Bool) {
+        guard next != enabled else { return }
         enabled = next
-        if !next { vehicle?.removeAllActions(); vehicle?.removeFromParent(); vehicle = nil; wait = interval }
+        if !next {
+            vehicle?.removeAllActions()
+            vehicle?.removeFromParent()
+            vehicle = nil
+            lastStart = nil
+        }
     }
 
     func setInterval(_ seconds: Int) {
+        // Recomputed dynamically in update(), so shortening the interval takes
+        // effect immediately instead of waiting out the old countdown.
         interval = TimeInterval(max(60, min(1800, seconds)))
     }
 
     func setSanta(_ visible: Bool) {
         santaVisible = visible
-        vehicle?.childNode(withName: "santa")?.isHidden = !visible
+        vehicle?.childNode(withName: "sleigh")?
+            .childNode(withName: "santa")?.isHidden = !visible
     }
 
-    func trigger() { wait = 0 }
+    func trigger() {
+        if let vehicle {
+            vehicle.removeAllActions()
+            vehicle.removeFromParent()
+            self.vehicle = nil
+        }
+        lastStart = nil
+        firstDelay = 0
+    }
 
     func update(_ dt: TimeInterval, time: CGFloat) {
         guard enabled, size.width > 100 else { return }
+        elapsed += dt
         if let vehicle {
-            vehicle.position.x += CGFloat(dt) * (size.width / 9.0)
+            // xScale carries the travel direction: positive flies left→right,
+            // negative flies right→left (mirrored rig).
+            let direction: CGFloat = vehicle.xScale >= 0 ? 1 : -1
+            vehicle.position.x += direction * CGFloat(dt) * (size.width / 9.0)
             vehicle.position.y += sin(time * 1.5) * CGFloat(dt) * 12
-            if (vehicle.xScale > 0 && vehicle.position.x > size.width + 260) ||
-               (vehicle.xScale < 0 && vehicle.position.x < -260) {
+            if (direction > 0 && vehicle.position.x > size.width + 260) ||
+               (direction < 0 && vehicle.position.x < -260) {
                 vehicle.removeAllActions()
                 vehicle.removeFromParent()
                 self.vehicle = nil
-                wait = interval
             }
             return
         }
-        wait -= dt
-        guard wait <= 0 else { return }
+        let due: Bool
+        if let lastStart {
+            due = elapsed - lastStart >= interval
+        } else {
+            due = elapsed >= firstDelay
+        }
+        guard due else { return }
         spawn()
     }
 
     private func spawn() {
+        let leftToRight = flights % 2 == 0
         flights += 1
+        lastStart = elapsed
         let rig = SKNode()
         // four reindeer in two rows, connected to the sleigh by golden reins
         let specs: [(CGPoint, CGFloat, Bool, TimeInterval)] = [
@@ -281,23 +310,41 @@ final class SnowReindeerTeam {
             rig.addChild(deer)
         }
         let sleigh = makeSantaSleigh()
+        sleigh.name = "sleigh"
         sleigh.childNode(withName: "santa")?.isHidden = !santaVisible
         sleigh.position = CGPoint(x: 0, y: 0)
         sleigh.setScale(0.9)
         rig.addChild(sleigh)
 
-        let leftToRight = flights % 2 == 0
-        rig.xScale = leftToRight ? 1 : -1
         rig.position = CGPoint(x: leftToRight ? -280 : size.width + 280,
                                y: size.height * 0.80)
-        rig.setScale(0.85)
+        // Keep the mirroring sign: setScale() would overwrite xScale back to
+        // positive and break right-to-left flights.
+        let baseScale: CGFloat = 0.85
+        rig.xScale = (leftToRight ? 1 : -1) * baseScale
+        rig.yScale = baseScale
         root.addChild(rig)
         vehicle = rig
     }
 
+    struct SleighState {
+        let position: CGPoint
+        let direction: CGFloat
+        let santa: Bool
+    }
+
+    /// Current sleigh position/direction while flying, for gift drops.
+    func activeSleigh() -> SleighState? {
+        guard enabled, let vehicle else { return nil }
+        return SleighState(position: vehicle.position,
+                           direction: vehicle.xScale >= 0 ? 1 : -1,
+                           santa: santaVisible)
+    }
+
     func snapshot() -> [String: Any] {
         ["active": vehicle != nil, "enabled": enabled, "flights": flights,
-         "reindeer": 4, "santa": santaVisible, "interval": interval]
+         "reindeer": 4, "santa": santaVisible, "interval": interval,
+         "elapsed": elapsed, "lastStart": lastStart ?? -1]
     }
 
     func remove() {

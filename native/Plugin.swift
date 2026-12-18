@@ -118,7 +118,7 @@ final class SnowStatusController: NSObject {
     @objc private func openSettings() {
         // The plugin's main surface is its own Panel page. The panel starts
         // the wallpaper native view through the generic openNative bridge.
-        guard let url = URL(string: "otools://plugin/otools-snowtale/panel") else { return }
+        guard let url = URL(string: "otools://plugin/otools-live-wallpaper/panel") else { return }
         NSWorkspace.shared.open(url)
     }
 
@@ -268,7 +268,7 @@ final class SnowStatusController: NSObject {
             "windowId": "settings",
             "title": "SnowTale · 设置",
             "width": 420,
-            "height": 560,
+            "height": 640,
             "transparent": false,
             "decorations": true,
             "shadow": true,

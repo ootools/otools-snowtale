@@ -70,8 +70,10 @@ final class SnowSettingsView: NSView {
                                 action: #selector(garlandsChanged(_:)))
         let flying = NSButton(checkboxWithTitle: "飞过雪橇", target: self,
                               action: #selector(flyingChanged(_:)))
+        let impact = NSButton(checkboxWithTitle: "雪球音效", target: self,
+                              action: #selector(impactChanged(_:)))
 
-        for checkbox in [accumulation, clickThrough, alwaysOnTop, dockScene, buddies, garlands, flying] {
+        for checkbox in [accumulation, clickThrough, alwaysOnTop, dockScene, buddies, garlands, flying, impact] {
             checkbox.controlSize = .small
             checkbox.contentTintColor = .white
         }
@@ -92,6 +94,7 @@ final class SnowSettingsView: NSView {
             Row(label: text("伙伴"), control: buddies, value: nil),
             Row(label: text("彩灯"), control: garlands, value: nil),
             Row(label: text("雪橇"), control: flying, value: nil),
+            Row(label: text("音效"), control: impact, value: nil),
         ]
         for row in rows {
             addSubview(row.label)
@@ -210,6 +213,7 @@ final class SnowSettingsView: NSView {
         (rows[9].control as? NSButton)?.state = settings.buddies ? .on : .off
         (rows[10].control as? NSButton)?.state = settings.garlands ? .on : .off
         (rows[11].control as? NSButton)?.state = settings.flyingSleigh ? .on : .off
+        (rows[12].control as? NSButton)?.state = settings.impactSound ? .on : .off
         updating = false
         statusField.stringValue = SnowControlBridge.statusText()
     }
@@ -278,6 +282,10 @@ final class SnowSettingsView: NSView {
 
     @objc private func flyingChanged(_ sender: NSButton) {
         apply(["flyingSleigh": sender.state == .on])
+    }
+
+    @objc private func impactChanged(_ sender: NSButton) {
+        apply(["impactSound": sender.state == .on])
     }
 
     @objc private func resetTapped(_ sender: NSButton) {

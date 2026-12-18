@@ -1,12 +1,13 @@
 {
-  "uuid": "otools-snowtale",
-  "packid": "otools-snowtale",
+  "uuid": "otools-live-wallpaper",
+  "packid": "otools-live-wallpaper",
   "displayName": "SnowTale Desktop Snow",
+  "previousIds": ["otools-snowtale"],
   "displayNameCN": "SnowTale 桌面飘雪",
   "developerName": "OTools",
   "summary": "SnowTale 桌面动态壁纸：Panel 主面板控制设置与音乐，可启动 Swift/SpriteKit 全屏降雪覆盖层；Dock 积雪、窗口顶部积雪/彩灯、可拖拽雪球、驯鹿雪橇、桌面伙伴与本地音乐导入由原生视图渲染。",
-  "version": "0.3.8",
-  "minOtoolsVersion": "1.1.4",
+  "version": "0.4.0",
+  "minOtoolsVersion": "1.1.5",
   "icon": "logo.svg",
   "logo": "logo.svg",
   "openSourceUrl": "https://github.com/zeyu-snowtale/SnowTale",
@@ -23,7 +24,9 @@
     "alwaysOnTop": true,
     "skipTaskbar": true,
     "windowType": "wallpaper",
-    "clickThrough": true
+    "clickThrough": true,
+    "spaceBehavior": "desktop",
+    "spaceBehavior": "desktop"
   },
   "native": {
     "enabled": true,

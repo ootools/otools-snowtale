@@ -24,6 +24,8 @@ final class SnowImpactAudio {
     /// Short cooldown prevents a burst of simultaneous cannons from turning
     /// into a harsh cluster of overlapping thuds.
     func playHit() {
+        // Off by default; the panel/native settings toggle opts in.
+        guard SnowSettings.shared.impactSound else { return }
         let now = Date()
         guard now.timeIntervalSince(lastPlay) >= 0.09 else { return }
         lastPlay = now

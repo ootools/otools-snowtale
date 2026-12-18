@@ -45,6 +45,19 @@ export function productionManifest(manifest,version='') {
   const meta=releaseMeta(manifest,version);
   const entry=manifest.entry;
   if (typeof entry!=='string' || !entry || entry.startsWith('/') || entry.includes('\\') || entry.includes(':') || entry.split('/').some(part=>!part || part==='..' || part==='.')) throw new Error('插件 entry 必须是包内相对路径');
+  // 改 ID 的插件通过 previousIds 声明旧身份；市场与宿主据此迁移已安装记录，
+  // 绝不静默变成两个插件。格式与 packid 一致，且不能包含当前 ID。
+  if (manifest.previousIds!==undefined) {
+    if (!Array.isArray(manifest.previousIds)) throw new Error('previousIds 必须是字符串数组');
+    const seen=new Set();
+    for (const id of manifest.previousIds) {
+      if (typeof id!=='string' || id.length>128 || /\s/.test(id) || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(id)) throw new Error(`previousIds 中的 ID 无效: ${id}`);
+      if (id.toLowerCase()===meta.packid.toLowerCase()) throw new Error('previousIds 不能包含当前 packid');
+      const key=id.toLowerCase();
+      if (seen.has(key)) throw new Error(`previousIds 出现重复 ID: ${id}`);
+      seen.add(key);
+    }
+  }
   const result={...manifest,version:meta.version};
   delete result.devUrl;
   delete result.quickDev;

@@ -20,6 +20,7 @@ import SpriteKit
     private var buddies: SnowBuddyCast?
     private var windowOverlay: SnowWindowOverlay?
     private var interactiveBalls: SnowInteractiveBalls?
+    private var gifts: SnowGiftField?
     private var settingsListener: Int?
     private var lastTime: TimeInterval?
     private var time: CGFloat = 0
@@ -34,6 +35,7 @@ import SpriteKit
     private var settingsButton: SKLabelNode?
     private var started = false
     private var dockGeometryRequested = false
+    private var windowSettingsSynced = false
     private var mouseCapturing = false
     var wallpaperMode = false
 
@@ -62,6 +64,7 @@ import SpriteKit
             let cast = SnowBuddyCast(size: size)
             let overlay = SnowWindowOverlay(size: size)
             let balls = SnowInteractiveBalls(size: size)
+            let giftField = SnowGiftField(size: size)
             dockScene = dock
             garland = lights
             reindeerTeam = team
@@ -71,6 +74,16 @@ import SpriteKit
             buddies = cast
             windowOverlay = overlay
             interactiveBalls = balls
+            gifts = giftField
+            giftField.setSurfaceProvider { [weak self] x in
+                self?.snowballSurfaceY(at: x) ?? 0
+            }
+            giftField.setOcclusionProvider { [weak self] point in
+                self?.windowOverlay?.contains(point) ?? false
+            }
+            giftField.setPickupProvider { [weak cast] point in
+                cast?.tryCollectGift(at: point) ?? false
+            }
             balls.setSurfaceProvider { [weak self] x in
                 self?.snowballSurfaceY(at: x) ?? 0
             }
@@ -128,6 +141,7 @@ import SpriteKit
             world.addChild(snowPlow.root)
             world.addChild(battery.root)
             world.addChild(cast.root)
+            world.addChild(giftField.root)
             world.addChild(overlay.root)
             world.addChild(balls.root)
         } else {
@@ -238,6 +252,7 @@ import SpriteKit
         reindeerTeam?.resize(size)
         windowOverlay?.resize(size)
         interactiveBalls?.resize(size)
+        gifts?.resize(size)
         rebuildPile()
         plow?.setPile(pile)
         buddies?.resize(size)
@@ -320,6 +335,12 @@ import SpriteKit
             dockGeometryRequested = true
             requestDockGeometryFromHost()
         }
+        // Host calls made in didMove are dropped before the handle registers;
+        // sync the initial Space behaviour (default: desktop only) on frame 1.
+        if wallpaperMode, !windowSettingsSynced {
+            windowSettingsSynced = true
+            SnowControlBridge.applyWindowSettings(changed: ["spaceBehavior"])
+        }
         let dt = CGFloat(min(1.0 / 20.0, max(0, currentTime - (lastTime ?? currentTime))))
         lastTime = currentTime
         time += dt
@@ -328,6 +349,14 @@ import SpriteKit
         dockScene?.update(time: time, wind: windBias)
         garland?.update(time: time)
         reindeerTeam?.update(TimeInterval(dt), time: time)
+        if let sleigh = reindeerTeam?.activeSleigh(), sleigh.santa {
+            gifts?.emit(dt: TimeInterval(dt),
+                        from: CGPoint(x: sleigh.position.x, y: sleigh.position.y - 12),
+                        direction: sleigh.direction)
+        } else {
+            gifts?.emit(dt: TimeInterval(dt), from: nil, direction: 1)
+        }
+        gifts?.update(dt: TimeInterval(dt), time: time)
         snowmen?.update(TimeInterval(dt), time: time)
         plow?.update(TimeInterval(dt), time: time)
         cannon?.update(TimeInterval(dt), time: time)
@@ -492,6 +521,7 @@ import SpriteKit
          "dock": dockScene?.snapshot() ?? [:] ,
          "garland": garland?.snapshot() ?? [:],
          "reindeerTeam": reindeerTeam?.snapshot() ?? [:],
+         "gifts": gifts?.snapshot() ?? [:],
          "snowmen": snowmen?.snapshot() ?? [:],
          "plow": plow?.snapshot() ?? [:],
          "cannon": cannon?.snapshot() ?? [:],
@@ -513,6 +543,7 @@ import SpriteKit
                 cannon?.trigger()
             }
         case "snowfight": snowmen?.triggerToss()
+        case "reindeer": reindeerTeam?.trigger()
         default: break
         }
     }
@@ -543,6 +574,7 @@ import SpriteKit
         buddies?.remove(); buddies = nil
         windowOverlay?.remove(); windowOverlay = nil
         interactiveBalls?.remove(); interactiveBalls = nil
+        gifts?.remove(); gifts = nil
         backdrop?.remove(); backdrop = nil
         world.removeAllActions(); world.removeAllChildren(); world.removeFromParent()
         removeAllChildren()

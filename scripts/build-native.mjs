@@ -33,7 +33,7 @@ const header = path.join(root, 'abi', 'otools_native_view.h');
 const sources = [
   'SnowPhysics.swift', 'SnowDockScenes.swift', 'SnowFestiveExtras.swift',
   'SnowBuddyCast.swift', 'SnowSettings.swift', 'SnowSettingsView.swift',
-  'SnowMusic.swift', 'SnowImpactAudio.swift', 'SnowWindowOverlay.swift',
+  'SnowMusic.swift', 'SnowImpactAudio.swift', 'SnowWindowOverlay.swift', 'SnowGifts.swift',
   'SnowInteractiveBalls.swift', 'SnowScene.swift', 'Plugin.swift',
 ].map((name) => {
   const full = path.join(native, name);
@@ -51,7 +51,7 @@ xcrun(['--sdk', 'macosx', 'swiftc', '-swift-version', '5', '-O', '-emit-library'
   '-module-name', moduleName, '-target', `${arch}-apple-macos13.0`,
   '-import-objc-header', header,
   '-framework', 'AppKit', '-framework', 'SpriteKit', '-framework', 'AVFoundation',
-  '-Xlinker', '-install_name', '-Xlinker', '@rpath/otools-snowtale.dylib',
+  '-Xlinker', '-install_name', '-Xlinker', '@rpath/otools-live-wallpaper.dylib',
   ...sources,
   '-o', library]);
 

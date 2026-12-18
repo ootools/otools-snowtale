@@ -24,6 +24,7 @@ final class SnowWindowOverlay {
         let root = SKNode()
         private let shade = SKShapeNode()
         private let snow = SKShapeNode()
+        private let rim = SKShapeNode()
         private let wire = SKShapeNode()
         private var bulbs: [SKSpriteNode] = []
         private var phases: [CGFloat] = []
@@ -32,6 +33,7 @@ final class SnowWindowOverlay {
         var topY: CGFloat
         var width: CGFloat
         var heights: [CGFloat]
+        private var caps: [CGFloat] = []
         var dirty = true
         private var preset = -1
         /// Columns hidden behind a window in front (upstream computeOcclusion).
@@ -49,6 +51,7 @@ final class SnowWindowOverlay {
             let count = max(4, min(320, Int(ceil(width / 12))))
             heights = Array(repeating: 0, count: count)
             occ = Array(repeating: false, count: count)
+            caps = Self.makeCaps(count: count, width: width)
             root.zPosition = 12
             // The cap path is drawn in local coordinates from (0,0) to
             // (width,0); without anchoring the node to the window's top-left
@@ -60,16 +63,51 @@ final class SnowWindowOverlay {
             shade.position.y = -1.2
             shade.zPosition = -0.1
             snow.fillColor = NSColor(calibratedRed: 1, green: 0.985, blue: 0.955, alpha: 0.96)
-            snow.strokeColor = NSColor(calibratedRed: 1, green: 0.88, blue: 0.62, alpha: 0.5)
-            snow.lineWidth = 1
+            snow.strokeColor = .clear
+            snow.lineWidth = 0
             snow.zPosition = 0
+            // Upstream draws the golden rim only along real snow, never as a
+            // full-width outline; a stroked snow path left a yellow line across
+            // the window even with zero height.
+            rim.fillColor = .clear
+            rim.strokeColor = NSColor(calibratedRed: 1.0, green: 0.86, blue: 0.52, alpha: 0.72)
+            rim.blendMode = .add
+            rim.lineWidth = 2.0
+            rim.lineCap = .round
+            rim.lineJoin = .round
+            rim.position.y = 0.6
+            rim.zPosition = 0.1
             wire.strokeColor = NSColor(calibratedRed: 0.10, green: 0.24, blue: 0.16, alpha: 0.62)
             wire.lineWidth = 1.5
             wire.zPosition = 0.4
             root.addChild(shade)
             root.addChild(snow)
+            root.addChild(rim)
             root.addChild(wire)
             setPreset(preset)
+        }
+
+        /// Rounded-end ceiling like upstream Pile.makeCaps so the window-top
+        /// snow tapers smoothly at both ends instead of saturating into a flat
+        /// trapezoid across the whole width.
+        private static func makeCaps(count: Int, width: CGFloat) -> [CGFloat] {
+            let maxH: CGFloat = 16
+            let step = width / CGFloat(max(1, count))
+            return (0..<count).map { i in
+                let edge = min(CGFloat(i) + 0.5, CGFloat(count - i) - 0.5) * step
+                return maxH * min(1, edge / (maxH * 2.2)).squareRoot()
+            }
+        }
+
+        /// Rebuilds the height grid when the window is resized.
+        func resize(width newWidth: CGFloat) {
+            guard abs(newWidth - width) > 1 else { return }
+            width = max(1, newWidth)
+            let count = max(4, min(320, Int(ceil(width / 12))))
+            heights = Array(repeating: 0, count: count)
+            occ = Array(repeating: false, count: count)
+            caps = Self.makeCaps(count: count, width: width)
+            dirty = true
         }
 
         func column(at x: CGFloat) -> Int? {
@@ -94,7 +132,8 @@ final class SnowWindowOverlay {
                 let index = column + offset
                 guard heights.indices.contains(index) else { continue }
                 if occ.indices.contains(index), occ[index] { continue }
-                heights[index] = min(16, heights[index] + amount * weight)
+                let ceiling = caps.indices.contains(index) ? caps[index] : 16
+                heights[index] = min(ceiling, heights[index] + amount * weight)
             }
             dirty = true
             return true
@@ -132,17 +171,53 @@ final class SnowWindowOverlay {
         func redraw() {
             guard dirty else { return }
             dirty = false
+            // Relax steep slopes sideways like upstream Pile.relax so settled
+            // window snow reads as an uneven drift, not a flat-topped slab.
+            if heights.count > 1 {
+                for i in 0..<(heights.count - 1) {
+                    let aHidden = occ.indices.contains(i) && occ[i]
+                    let bHidden = occ.indices.contains(i + 1) && occ[i + 1]
+                    if aHidden || bHidden { continue }
+                    let d = heights[i] - heights[i + 1]
+                    if abs(d) > 1.0 {
+                        let m = (abs(d) - 1.0) * 0.3 * (d > 0 ? 1 : -1)
+                        let capA = caps.indices.contains(i) ? caps[i] : 16
+                        let capB = caps.indices.contains(i + 1) ? caps[i + 1] : 16
+                        heights[i] = max(0, min(capA, heights[i] - m))
+                        heights[i + 1] = max(0, min(capB, heights[i + 1] + m))
+                        if abs(m) > 0.02 { dirty = true }
+                    }
+                }
+            }
+            let total = heights.enumerated().reduce(CGFloat(0)) { acc, pair in
+                let hidden = occ.indices.contains(pair.offset) && occ[pair.offset]
+                return acc + (hidden ? 0 : pair.element)
+            }
+            guard total >= 0.5 else {
+                snow.path = nil; shade.path = nil; rim.path = nil
+                return
+            }
             let path = CGMutablePath()
+            let top = CGMutablePath()
+            var topStarted = false
             let step = width / CGFloat(heights.count)
             path.move(to: .zero)
             for (index, height) in heights.enumerated() {
                 let visible = !(occ.indices.contains(index) && occ[index])
-                path.addLine(to: CGPoint(x: (CGFloat(index) + 0.5) * step, y: visible ? height : 0))
+                let effective = visible ? height : 0
+                let point = CGPoint(x: (CGFloat(index) + 0.5) * step, y: effective)
+                path.addLine(to: point)
+                if visible && effective > 0.6 {
+                    if topStarted { top.addLine(to: point) } else { top.move(to: point); topStarted = true }
+                } else {
+                    topStarted = false
+                }
             }
             path.addLine(to: CGPoint(x: width, y: 0))
             path.closeSubpath()
             snow.path = path
             shade.path = path
+            rim.path = top
         }
 
         func setPreset(_ next: Int) {
@@ -248,7 +323,9 @@ final class SnowWindowOverlay {
         showSnow = snow
         showGarlands = garlands
         root.isHidden = !enabled || (!snow && !garlands)
-        if !enabled { clearCaps() }
+        // Window geometry stays tracked even with decorations off: the
+        // wallpaper is above normal windows, so flakes must still be hidden
+        // inside every window (including OTools' own panel).
     }
 
     func setPreset(_ next: Int) {
@@ -271,7 +348,7 @@ final class SnowWindowOverlay {
     func poll(currentTime: TimeInterval) {
         // An older host may not answer `window.list`; never wedge the poller.
         if requestInFlight, currentTime - requestStarted > 8 { requestInFlight = false }
-        guard enabled, !requestInFlight, currentTime - lastPoll >= pollInterval else { return }
+        guard !requestInFlight, currentTime - lastPoll >= pollInterval else { return }
         lastPoll = currentTime
         requestInFlight = true
         requestStarted = currentTime
@@ -353,8 +430,8 @@ final class SnowWindowOverlay {
                 existing.minX = entry.rect.minX
                 existing.bottomY = entry.rect.minY
                 existing.topY = entry.rect.maxY
-                existing.width = entry.rect.width
                 existing.root.position = CGPoint(x: entry.rect.minX, y: entry.rect.maxY)
+                existing.resize(width: entry.rect.width)
                 cap = existing
             } else {
                 let created = Cap(id: entry.id, rect: entry.rect, preset: preset)
@@ -403,7 +480,6 @@ final class SnowWindowOverlay {
     /// window body must be concealed to preserve the upstream "behind windows"
     /// look. Only the cap along the top edge remains visible.
     func contains(_ point: CGPoint) -> Bool {
-        guard !root.isHidden else { return false }
         for cap in caps.values {
             if point.x >= cap.minX, point.x <= cap.minX + cap.width,
                point.y <= cap.topY, point.y >= cap.bottomY {

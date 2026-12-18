@@ -314,6 +314,7 @@ final class SnowBuddyCast {
     private var enabled = true
     private(set) var spawned: UInt64 = 0
     private(set) var hits: UInt64 = 0
+    private(set) var giftsCollected: UInt64 = 0
 
     init(size: CGSize) {
         root.zPosition = 8.5
@@ -501,6 +502,36 @@ final class SnowBuddyCast {
         return count
     }
 
+    /// A buddy within reach happily hops over and tucks a dropped gift away.
+    func tryCollectGift(at point: CGPoint, radius: CGFloat = 38) -> Bool {
+        guard enabled, !root.isHidden else { return false }
+        var bestIndex: Int?
+        var bestDistance = radius
+        for (index, buddy) in buddies.enumerated() where !buddy.falling {
+            let dx = abs(buddy.node.position.x - point.x)
+            let dy = abs(buddy.node.position.y + 14 - point.y)
+            guard dx <= bestDistance, dy <= 46 else { continue }
+            bestDistance = dx
+            bestIndex = index
+        }
+        guard let index = bestIndex else { return false }
+        var buddy = buddies[index]
+        buddy.dir = point.x >= buddy.node.position.x ? 1 : -1
+        buddy.node.xScale = buddy.dir < 0 ? -0.72 : 0.72
+        buddy.vy = 235
+        buddy.falling = true
+        buddy.paw.removeAllActions()
+        buddy.paw.run(.sequence([
+            .rotate(toAngle: 0.85, duration: 0.12),
+            .rotate(toAngle: -0.2, duration: 0.14),
+            .rotate(toAngle: 0, duration: 0.12),
+        ]))
+        buddies[index] = buddy
+        giftsCollected += 1
+        xBurst(in: root, at: point, count: 8, radius: 2.2, z: 12)
+        return true
+    }
+
     func targetPoints() -> [CGPoint] {
         buddies.map { CGPoint(x: $0.node.position.x, y: $0.node.position.y + 18) }
     }
@@ -535,7 +566,7 @@ final class SnowBuddyCast {
     func snapshot() -> [String: Any] {
         ["enabled": enabled, "counts": counts, "buddies": buddies.count,
          "kinds": SnowBuddyKind.allCases.map(\.rawValue), "spawned": spawned,
-         "hits": hits,
+         "hits": hits, "giftsCollected": giftsCollected,
          "positions": buddies.map { [$0.node.position.x, $0.node.position.y] }]
     }
 
