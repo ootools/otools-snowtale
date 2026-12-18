@@ -67,6 +67,7 @@ import SpriteKit
             reindeerTeam = team
             snowmen = men
             plow = snowPlow
+            snowPlow.setWallpaperMode(wallpaperMode)
             cannon = battery
             buddies = cast
             windowOverlay = overlay

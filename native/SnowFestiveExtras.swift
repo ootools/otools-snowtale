@@ -766,6 +766,7 @@ final class SnowPlowRun {
     private var dockOriginX: CGFloat = 0
     private var onSweep: ((CGFloat, CGFloat, Bool) -> Void)?
     private var enabled = true
+    private var wallpaperMode = false
     private var style = 0
     private var speedScale: CGFloat = 1
     private(set) var runs: UInt64 = 0
@@ -794,6 +795,10 @@ final class SnowPlowRun {
         enabled = on
         if !on { finishAll() }
     }
+    func setWallpaperMode(_ on: Bool) {
+        wallpaperMode = on
+        if on { finishAll() }
+    }
     func setStyle(_ next: Int) { style = max(0, min(3, next)) }
     func setSpeedScale(_ value: Double) { speedScale = max(0.5, min(2.2, CGFloat(value))) }
     func trigger() { forceNext = true; wait = 0 }
@@ -821,7 +826,9 @@ final class SnowPlowRun {
     private func startCleanup() {
         let groundReady = pile?.heights.contains(where: { $0 > 0.5 }) ?? false
         let dockReady = dockPile?.heights.contains(where: { $0 > 0.5 }) ?? false
-        if let pile, groundReady || forceNext {
+        // The wallpaper has no visible ground bank; a ground sweeper would draw
+        // a moving white wave along the very bottom edge of the screen.
+        if !wallpaperMode, let pile, groundReady || forceNext {
             let scale: CGFloat = 0.9
             let vehicle = makeSnowplow(style: style)
             vehicle.position = CGPoint(x: -60, y: 2)
@@ -869,7 +876,12 @@ final class SnowPlowRun {
             let height = pile.heights[column]
             sweeper.waveMass = min(34, sweeper.waveMass + height * 0.5)
             for offset in -2...2 where pile.heights.indices.contains(column + offset) {
-                pile.heights[column + offset] = 0
+                // Upstream's Dock truck visibly shaves the bank, but zeroing the
+                // height map left the right half bare until slow snowfall refilled
+                // it. Keep a shallow base so the bank stays continuous.
+                let index = column + offset
+                let remaining = sweeper.surface == .dock ? pile.heights[index] * 0.55 : 0
+                pile.heights[index] = max(0, remaining)
             }
             pile.dirty = true
             if sweeper.surface == .ground {
