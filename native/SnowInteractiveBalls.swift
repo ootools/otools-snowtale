@@ -201,6 +201,19 @@ final class SnowInteractiveBalls {
         return true
     }
 
+    /// Hit test used by the scene to switch the overlay between click-through
+    /// and interactive exactly when the pointer is over a snowball.
+    func hitTest(at point: CGPoint) -> Bool {
+        guard enabled, !root.isHidden else { return false }
+        return balls.contains { ball in
+            !ball.frozen
+                && hypot(ball.node.position.x - point.x,
+                         ball.node.position.y - point.y) <= ball.radius + 5
+        }
+    }
+
+    var isDragging: Bool { drag != nil }
+
     func mouseDragged(at point: CGPoint) {
         guard drag != nil else { return }
         dragTarget = point

@@ -33,6 +33,7 @@ import SpriteKit
     private let world = SKNode()
     private var settingsButton: SKLabelNode?
     private var started = false
+    private var mouseCapturing = false
     var wallpaperMode = false
 
     override func didMove(to view: SKView) {
@@ -130,6 +131,27 @@ import SpriteKit
                              originX: dockScene?.dockPileOriginX() ?? 0)
     }
 
+    /// Upstream keeps its overlay click-through except while the pointer is
+    /// over a draggable snowball. Only the local view/window is consulted; no
+    /// global event tap or accessibility permission is used.
+    private func updateMouseCapture() {
+        guard wallpaperMode, let window = view?.window else { return }
+        // An explicit "click-through off" setting means the user wants the
+        // whole overlay interactive, so do not override it.
+        guard SnowSettings.shared.clickThrough else { return }
+        let screenPoint = NSEvent.mouseLocation
+        let local = window.convertFromScreen(NSRect(origin: screenPoint, size: .zero)).origin
+        let point = CGPoint(x: local.x, y: local.y)
+        let hovering = interactiveBalls?.hitTest(at: point) == true
+        let capturing = hovering || (interactiveBalls?.isDragging == true)
+        guard capturing != mouseCapturing else { return }
+        mouseCapturing = capturing
+        _ = SnowRuntime.postMainSceneHostCall(
+            action: "window.clickThrough",
+            payload: ["enabled": !capturing]
+        )
+    }
+
     override func didChangeSize(_ oldSize: CGSize) {
         guard started, !stopped else { return }
         backdrop?.resize(size)
@@ -211,6 +233,7 @@ import SpriteKit
             guard let self else { return 0 }
             return max(pile?.surface(at: x) ?? 0, windowOverlay?.surfaceY(at: x) ?? 0)
         }
+        updateMouseCapture()
         let gust = 14 * sin(time * 0.11) + 9 * sin(time * 0.37 + 1.3) + 6 * sin(time * 0.9 + 0.4)
         let accumulate = SnowSettings.shared.accumulation
         for flake in flakes {
@@ -359,6 +382,12 @@ import SpriteKit
 
     func stop() {
         stopped = true
+        if mouseCapturing {
+            _ = SnowRuntime.postMainSceneHostCall(
+                action: "window.clickThrough", payload: ["enabled": true]
+            )
+            mouseCapturing = false
+        }
         isPaused = true
         if let settingsListener {
             SnowSettings.shared.removeListener(settingsListener)
