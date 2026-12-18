@@ -84,11 +84,15 @@ let snowLayers: [SnowLayer] = [
     let rim = SKShapeNode()
     var dirty = true
     private let wallpaperGround: Bool
+    private var relaxThreshold: CGFloat
+    private var relaxRate: CGFloat
 
     init(width: CGFloat, maxHeight: CGFloat, parent: SKNode, groundWallpaper: Bool = false) {
         self.width = width
         self.maxHeight = maxHeight
         self.wallpaperGround = groundWallpaper
+        self.relaxThreshold = groundWallpaper ? 3.5 : 1
+        self.relaxRate = groundWallpaper ? 0.12 : 0.3
         // Bound allocations even when a malformed host sends an extreme size.
         let count = max(1, min(16_384, Int(ceil(width / Self.columnWidth))))
         heights = Array(repeating: 0, count: count)
@@ -169,16 +173,20 @@ let snowLayers: [SnowLayer] = [
         dirty = true
     }
 
+    /// Keeps a seeded profile from being flattened by the per-frame relaxation.
+    func setRelaxation(threshold: CGFloat, rate: CGFloat) {
+        relaxThreshold = max(0.1, threshold)
+        relaxRate = max(0.01, min(1, rate))
+    }
+
     func redraw() {
         guard dirty else { return }
         dirty = false
         if heights.count > 1 {
-            let threshold: CGFloat = wallpaperGround ? 3.5 : 1
-            let rate: CGFloat = wallpaperGround ? 0.12 : 0.3
             for i in 0..<(heights.count - 1) {
                 let difference = heights[i] - heights[i + 1]
-                if abs(difference) > threshold {
-                    let mass = (abs(difference) - threshold) * rate * (difference > 0 ? 1 : -1)
+                if abs(difference) > relaxThreshold {
+                    let mass = (abs(difference) - relaxThreshold) * relaxRate * (difference > 0 ? 1 : -1)
                     heights[i] = max(0, min(caps[i], heights[i] - mass))
                     heights[i + 1] = max(0, min(caps[i + 1], heights[i + 1] + mass))
                     if abs(mass) > 0.02 { dirty = true }

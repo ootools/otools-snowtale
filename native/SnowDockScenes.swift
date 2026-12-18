@@ -273,13 +273,18 @@ final class SnowDockScene {
                         maxHeight: CGFloat(driftDepth) * 0.85,
                         parent: pileHolder)
         if let pile {
-            // Upstream `dockPile` is a real height map sitting inside the Dock
-            // pill shoulders. Seed an uneven bank, then keep feeding it from
-            // falling flakes so the plow cannot leave the Dock permanently bare.
+            // Keep the seeded drifts: the old 1pt/0.3 relaxation flattened the
+            // bank within seconds, leaving a ruler-straight white strip. The
+            // shoulder taper avoids an abrupt vertical edge at the Dock ends.
+            pile.setRelaxation(threshold: 5.0, rate: 0.06)
             for column in pile.heights.indices {
                 let x = CGFloat(column) * SnowPile.columnWidth
-                let drift = 2.6 * sin(x * 0.017 + 0.6) + 1.8 * sin(x * 0.041 + 2.1)
-                let amount = max(6, CGFloat(driftDepth) * 0.62 + drift)
+                let u = x / max(1, width)
+                let drift = 7.0 * sin(u * 2 * .pi * 0.8 + 0.7)
+                    + 4.0 * sin(u * 2 * .pi * 1.9 + 2.1)
+                    + 2.0 * sin(u * 2 * .pi * 4.1 + 0.4)
+                let shoulder = min(1, min(x, width - x) / 52)
+                let amount = max(0, (CGFloat(driftDepth) * 0.50 + drift) * shoulder)
                 pile.heights[column] = min(pile.caps[column], amount)
             }
             pile.dirty = true

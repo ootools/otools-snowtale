@@ -33,6 +33,7 @@ import SpriteKit
     private let world = SKNode()
     private var settingsButton: SKLabelNode?
     private var started = false
+    private var dockGeometryRequested = false
     private var mouseCapturing = false
     var wallpaperMode = false
 
@@ -50,10 +51,6 @@ import SpriteKit
         crystalTexture = makeSnowTexture(crystal: true)
         rebuildPile()
         if wallpaperMode {
-            // Ask the host for unified Dock geometry; its callback refreshes the
-            // dock-relative actors once the answer arrives. Old hosts simply never
-            // answer and the public-API estimate in DockGeometry stays in effect.
-            requestDockGeometryFromHost()
             // The desktop overlay is click-through; settings live in the menu
             // bar status item. Dock/sleigh visuals replace the small-window UI.
             let dock = SnowDockScene(size: size)
@@ -246,6 +243,12 @@ import SpriteKit
 
     override func update(_ currentTime: TimeInterval) {
         guard !stopped else { return }
+        // `didMove(to:)` runs before the host registers the view handle, so any
+        // host call made there is dropped. Ask on the first rendered frame.
+        if wallpaperMode, !dockGeometryRequested {
+            dockGeometryRequested = true
+            requestDockGeometryFromHost()
+        }
         let dt = CGFloat(min(1.0 / 20.0, max(0, currentTime - (lastTime ?? currentTime))))
         lastTime = currentTime
         time += dt
@@ -262,7 +265,9 @@ import SpriteKit
         windowOverlay?.update(time: time)
         interactiveBalls?.update(dt: TimeInterval(dt)) { [weak self] x in
             guard let self else { return 0 }
-            return max(pile?.surface(at: x) ?? 0, windowOverlay?.surfaceY(at: x) ?? 0)
+            // Snowballs belong on the ground/Dock bank, never on a window cap.
+            // Feeding windowOverlay.surfaceY here parked them along window tops.
+            return pile?.surface(at: x) ?? 0
         }
         updateMouseCapture()
         let gust = 14 * sin(time * 0.11) + 9 * sin(time * 0.37 + 1.3) + 6 * sin(time * 0.9 + 0.4)

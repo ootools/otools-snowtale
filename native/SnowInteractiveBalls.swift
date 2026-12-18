@@ -95,7 +95,11 @@ final class SnowInteractiveBalls {
             spawnAcc = 0
             let radius = CGFloat.random(in: 9...14)
             let x = CGFloat.random(in: 30...max(31, size.width - 30))
-            let ball = makeBall(radius: radius, at: CGPoint(x: x, y: size.height - 18))
+            // Spawn just above the ground instead of at the menu bar: top
+            // spawning made fresh balls visible along every window top edge.
+            let floor = ground(x) + radius * 0.6
+            let y = max(radius + 8, floor + CGFloat.random(in: 70...150))
+            let ball = makeBall(radius: radius, at: CGPoint(x: x, y: y))
             ball.vy = -20
             balls.append(ball)
         }
