@@ -72,6 +72,14 @@ import SpriteKit
             buddies = cast
             windowOverlay = overlay
             interactiveBalls = balls
+            balls.setSurfaceProvider { [weak self] x in
+                self?.snowballSurfaceY(at: x) ?? 0
+            }
+            balls.setDockRectProvider { [weak dock] in
+                guard let dock, !dock.root.isHidden else { return nil }
+                let rect = dock.currentDockRect()
+                return rect.width > 40 ? rect : nil
+            }
             syncDockGeometry()
             snowPlow.setSweepObserver { [weak men, weak cast] x, y, _ in
                 men?.dodge(near: x, surfaceY: y)
@@ -152,6 +160,19 @@ import SpriteKit
         buddies?.setDockRect(rect)
         buddies?.setDockPile(dockScene?.dockPile(),
                              originX: dockScene?.dockPileOriginX() ?? 0)
+        interactiveBalls?.realignToSurfaces()
+    }
+
+    /// Snowball resting height: the Dock bank where it exists, otherwise the
+    /// screen bottom. Window caps are intentionally excluded—they previously
+    /// pulled every ball to the top edge and do not match the restored layout.
+    private func snowballSurfaceY(at x: CGFloat) -> CGFloat {
+        if wallpaperMode,
+           let dock = dockScene, !dock.root.isHidden,
+           let dockY = dock.surfaceY(at: x), dockY > 0 {
+            return dockY
+        }
+        return wallpaperMode ? 0 : (pile?.surface(at: x) ?? 0)
     }
 
     /// Upstream keeps its overlay click-through except while the pointer is
@@ -209,7 +230,8 @@ import SpriteKit
         }
         // The full-width ground bank reads as a hard strip under the Dock and
         // buries the interactive snowballs. In wallpaper mode the Dock bank is
-        // the only visible accumulation; flakes and balls land on screen bottom.
+        // the only visible accumulation; flakes and balls land on the Dock
+        // surface where present and on the screen bottom elsewhere.
         if wallpaperMode {
             next.body.isHidden = true
             next.shade.isHidden = true
@@ -273,10 +295,7 @@ import SpriteKit
         windowOverlay?.poll(currentTime: currentTime)
         windowOverlay?.update(time: time)
         interactiveBalls?.update(dt: TimeInterval(dt)) { [weak self] x in
-            guard let self else { return 0 }
-            // Snowballs belong on the screen bottom, never on a window cap or
-            // on the hidden full-width ground bank.
-            return wallpaperMode ? 0 : (pile?.surface(at: x) ?? 0)
+            self?.snowballSurfaceY(at: x) ?? 0
         }
         updateMouseCapture()
         let gust = 14 * sin(time * 0.11) + 9 * sin(time * 0.37 + 1.3) + 6 * sin(time * 0.9 + 0.4)

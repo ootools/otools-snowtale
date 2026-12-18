@@ -35,12 +35,26 @@ final class SnowInteractiveBalls {
     private var bodyTex: SKTexture?
     private var speckTex: SKTexture?
     private var spawnAcc: TimeInterval = 0
+    private var surfaceProvider: ((CGFloat) -> CGFloat)?
+    private var dockRectProvider: (() -> CGRect?)?
     private(set) var formedSnowmen = 0
     private let maxBalls = 14
 
     init(size: CGSize) {
         self.size = size
         root.zPosition = 8
+    }
+
+    /// Resting surface in scene coordinates. The scene supplies the Dock bank
+    /// first and the screen bottom elsewhere; window caps are never included.
+    func setSurfaceProvider(_ provider: @escaping (CGFloat) -> CGFloat) {
+        surfaceProvider = provider
+    }
+
+    /// Used only to seed a few initial balls on the Dock; falling balls follow
+    /// `surfaceProvider` so they can cross between Dock and bottom surfaces.
+    func setDockRectProvider(_ provider: @escaping () -> CGRect?) {
+        dockRectProvider = provider
     }
 
     func setEnabled(_ value: Bool) {
@@ -65,18 +79,52 @@ final class SnowInteractiveBalls {
             ball.node.position.x = min(max(ball.radius, ball.node.position.x),
                                        max(ball.radius, size.width - ball.radius))
         }
+        realignToSurfaces()
+    }
+
+    /// Re-seats unbonded balls after Dock geometry or scene size changes. A
+    /// newly higher Dock surface lifts them; a lower one lets gravity settle
+    /// them naturally on the next frame.
+    func realignToSurfaces() {
+        guard let surfaceProvider else { return }
+        for ball in balls where ball.below == nil && ball !== drag && !ball.frozen {
+            let floor = surfaceProvider(ball.node.position.x) + ball.radius
+            if ball.node.position.y < floor {
+                ball.node.position.y = floor
+                if ball.vy < 0 { ball.vy = 0 }
+            }
+        }
     }
 
     private func spawnInitial() {
         let count = min(8, max(3, Int(size.width / 180)))
+        let dockCount = min(count - 1, max(1, Int((Double(count) / 3.0).rounded())))
+        let dockRect = dockRectProvider?()
         for index in 0..<count {
             let radius = CGFloat.random(in: 9...14)
-            let x = size.width * CGFloat(index + 1) / CGFloat(count + 1)
-                + CGFloat.random(in: -18...18)
+            let baseX: CGFloat
+            if index < dockCount, let dockRect, dockRect.width > 80 {
+                baseX = dockRect.minX
+                    + dockRect.width * CGFloat(index + 1) / CGFloat(dockCount + 1)
+            } else {
+                baseX = size.width * CGFloat(index + 1) / CGFloat(count + 1)
+            }
+            let x = min(max(radius + 2, baseX + CGFloat.random(in: -12...12)),
+                        size.width - radius - 2)
+            let floor = surfaceProvider?(x) ?? 0
             let ball = makeBall(radius: radius,
-                                at: CGPoint(x: x, y: radius + CGFloat.random(in: 4...14)))
+                                at: CGPoint(x: x, y: floor + radius + CGFloat.random(in: 0...3)))
             balls.append(ball)
         }
+    }
+
+    private func randomSpawnX() -> CGFloat {
+        if let dockRect = dockRectProvider?(),
+           dockRect.width > 100,
+           Bool.random() {
+            return dockRect.minX + CGFloat.random(in: 14...max(15, dockRect.width - 14))
+        }
+        return CGFloat.random(in: 30...max(31, size.width - 30))
     }
 
     private func makeBall(radius: CGFloat, at point: CGPoint) -> Ball {
@@ -87,14 +135,15 @@ final class SnowInteractiveBalls {
         return Ball(radius: radius, node: node)
     }
 
-    func update(dt: TimeInterval, ground: (CGFloat) -> CGFloat) {
+    func update(dt: TimeInterval, ground: @escaping (CGFloat) -> CGFloat) {
         guard enabled, !root.isHidden else { return }
+        surfaceProvider = ground
         let step = CGFloat(min(1.0 / 20.0, max(0, dt)))
         spawnAcc += dt
         if spawnAcc >= 7, balls.count < maxBalls {
             spawnAcc = 0
             let radius = CGFloat.random(in: 9...14)
-            let x = CGFloat.random(in: 30...max(31, size.width - 30))
+            let x = randomSpawnX()
             // Spawn just above the ground instead of at the menu bar: top
             // spawning made fresh balls visible along every window top edge.
             let floor = ground(x) + radius
