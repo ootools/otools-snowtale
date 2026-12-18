@@ -292,7 +292,10 @@ final class SnowBuddyCast {
         let kind: SnowBuddyKind
         let node: SKNode
         let paw: SKNode
+        let prefersDock: Bool
         let baseY: CGFloat
+        let minX: CGFloat
+        let maxX: CGFloat
         let phase: TimeInterval
         var x: CGFloat
         var dir: CGFloat
@@ -306,6 +309,8 @@ final class SnowBuddyCast {
     private var counts = [1, 1, 1, 1, 1, 1]
     private var size: CGSize = .zero
     private var dockRect: CGRect = .zero
+    private weak var dockPile: SnowPile?
+    private var dockPileOriginX: CGFloat = 0
     private var enabled = true
     private(set) var spawned: UInt64 = 0
 
@@ -326,6 +331,18 @@ final class SnowBuddyCast {
         rebuild()
     }
 
+    func setDockPile(_ pile: SnowPile?, originX: CGFloat) {
+        dockPile = pile
+        dockPileOriginX = originX
+    }
+
+    private func surfaceY(for buddy: Buddy) -> CGFloat {
+        guard buddy.prefersDock, let pile = dockPile,
+              buddy.x >= dockPileOriginX,
+              buddy.x <= dockPileOriginX + pile.width else { return buddy.baseY }
+        return buddy.baseY + pile.surface(at: buddy.x - dockPileOriginX)
+    }
+
     func setEnabled(_ on: Bool) {
         enabled = on
         root.isHidden = !on
@@ -344,35 +361,51 @@ final class SnowBuddyCast {
         for buddy in buddies { buddy.node.removeAllActions(); buddy.node.removeFromParent() }
         buddies.removeAll()
         guard size.width > 100 else { return }
-        let dockWidth = dockRect.width > 100 ? dockRect.width : size.width * 0.52
-        let dockLeft = dockRect.width > 100 ? dockRect.minX : size.width * 0.24
-        let dockTop = dockRect.width > 100 ? min(max(0, dockRect.maxY), size.height) : 2
+        let dockValid = dockRect.width > 100
+        let dockWidth = dockValid ? dockRect.width : size.width * 0.52
+        let dockLeft = dockValid ? dockRect.minX : size.width * 0.24
+        let dockTop = dockValid ? min(max(0, dockRect.maxY), size.height) : 2
+        let safeSpan = min(148, size.width * 0.14)
+        let groundLeftMax = max(62, min(safeSpan, dockRect.minX - 24))
+        let groundRightMin = min(size.width - 62, max(size.width - safeSpan, dockRect.maxX + 24))
         for (index, kind) in SnowBuddyKind.allCases.enumerated() {
-            let prefersDock: Bool = kind == .puppy || kind == .penguin || kind == .elf || kind == .reindeer
+            // Upstream dock cast is puppy/penguin/elf only. Reindeer belongs to
+            // the ground team and must not skate across the Dock at dockTop.
+            let prefersDock: Bool = kind == .puppy || kind == .penguin || kind == .elf
             let leftSide: Bool = kind == .puppy || kind == .reindeer
             for nth in 0..<counts[index] {
                 let (node, _, paw) = makeSnowBuddyNode(kind: kind)
-                let fraction: CGFloat
                 let x: CGFloat
                 let y: CGFloat
+                let minX: CGFloat
+                let maxX: CGFloat
                 if prefersDock {
-                    let base: CGFloat = kind == .puppy ? 0.20
-                        : (kind == .reindeer ? 0.30 : (kind == .elf ? 0.50 : 0.80))
-                    fraction = max(0.08, min(0.92, base + CGFloat(nth) * 0.09))
+                    let base: CGFloat = kind == .puppy ? 0.20 : (kind == .elf ? 0.50 : 0.80)
+                    let fraction = max(0.08, min(0.92, base + CGFloat(nth) * 0.09))
                     x = dockLeft + dockWidth * fraction
                     y = dockTop
+                    minX = dockLeft + 18
+                    maxX = max(minX + 20, dockLeft + dockWidth - 18)
                 } else {
                     let offset = CGFloat(nth) * 30
-                    x = leftSide
-                        ? min(size.width * 0.42, 54 + offset)
-                        : max(size.width * 0.58, size.width - 54 - offset)
+                    if leftSide {
+                        x = min(groundLeftMax - 12, 54 + offset)
+                        minX = 28
+                        maxX = max(minX + 20, groundLeftMax)
+                    } else {
+                        x = max(groundRightMin + 12, size.width - 54 - offset)
+                        minX = min(groundRightMin, size.width - 48)
+                        maxX = max(minX + 20, size.width - 28)
+                    }
                     y = 2
                 }
                 node.position = CGPoint(x: x, y: y)
                 node.setScale(0.72)
                 node.xScale = leftSide ? 0.72 : -0.72
                 root.addChild(node)
-                buddies.append(Buddy(kind: kind, node: node, paw: paw, baseY: y,
+                buddies.append(Buddy(kind: kind, node: node, paw: paw,
+                                     prefersDock: prefersDock, baseY: y,
+                                     minX: minX, maxX: maxX,
                                      phase: Double(index) * 0.8 + Double(nth) * 0.5,
                                      x: x, dir: leftSide ? 1 : -1,
                                      speed: 34 + CGFloat(index * 3 + nth) * 2))
@@ -386,25 +419,25 @@ final class SnowBuddyCast {
         let step = CGFloat(dt)
         for index in buddies.indices {
             var buddy = buddies[index]
+            let surfaceY = self.surfaceY(for: buddy)
             if buddy.falling {
                 var y = buddy.node.position.y + buddy.vy * step
                 buddy.vy -= 720 * step
-                if y <= buddy.baseY {
-                    y = buddy.baseY
+                if y <= surfaceY {
+                    y = surfaceY
                     buddy.falling = false
                     buddy.vy = 0
                 }
                 buddy.node.position.y = y
             } else {
                 buddy.x += buddy.dir * buddy.speed * step
-                let minX: CGFloat = 18
-                let maxX = size.width - 18
-                if buddy.x < minX || buddy.x > maxX {
-                    buddy.x = min(max(minX, buddy.x), maxX)
+                if buddy.x < buddy.minX || buddy.x > buddy.maxX {
+                    buddy.x = min(max(buddy.minX, buddy.x), buddy.maxX)
                     buddy.dir *= -1
                 }
+                let landedY = self.surfaceY(for: buddy)
                 buddy.node.position = CGPoint(x: buddy.x,
-                                              y: buddy.baseY + sin(time * 3 + buddy.phase) * 1.2)
+                                              y: landedY + sin(time * 3 + buddy.phase) * 1.2)
             }
             buddy.node.xScale = buddy.dir < 0 ? -0.72 : 0.72
             buddy.paw.zRotation = sin(time * 7 + buddy.phase) * 0.22
@@ -417,7 +450,7 @@ final class SnowBuddyCast {
         var count = 0
         for index in buddies.indices {
             let buddy = buddies[index]
-            guard abs(y - buddy.baseY) < 24,
+            guard abs(y - surfaceY(for: buddy)) < 24,
                   abs(x - buddy.node.position.x) < halfWidth,
                   !buddy.falling else { continue }
             var jumping = buddy

@@ -14,6 +14,8 @@ private enum DockGeometry {
     private typealias GetOrientation = @convention(c) (UnsafeMutablePointer<Int32>, UnsafeMutablePointer<Int32>) -> Void
 
     static func sceneRect(for size: CGSize) -> CGRect {
+        let screen = NSScreen.screens.first
+        let reserved = (screen?.visibleFrame.minY ?? 0) - (screen?.frame.minY ?? 0)
         let handle = UnsafeMutableRawPointer(bitPattern: -2)
         if let handle,
            let rawRect = dlsym(handle, "CoreDockGetRect"),
@@ -25,22 +27,78 @@ private enum DockGeometry {
             var pinning: Int32 = 0
             getRect(&rect)
             getOrientation(&orientation, &pinning)
-            // Orientation 2 is the bottom Dock; rect is in top-left global
-            // CoreGraphics coordinates and needs no accessibility permission.
-            if orientation == 2, rect.width > 60, rect.height > 16 {
-                let screen = NSScreen.screens.first?.frame ?? CGRect(
-                    x: 0, y: 0, width: size.width, height: size.height
-                )
-                return CGRect(
-                    x: rect.minX - screen.minX,
-                    y: size.height - rect.maxY,
-                    width: rect.width,
-                    height: rect.height
-                )
+            // Orientation 2 is the bottom Dock. CoreDock returns top-left
+            // global coordinates; SpriteKit uses bottom-left scene coordinates.
+            if orientation == 2, rect.width > rect.height, rect.width > 60, rect.height > 16 {
+                let rawBottom = size.height - rect.maxY
+                let rawTop = size.height - rect.minY
+                if rawBottom < 40, rawTop > 12 {
+                    let glassBottom = max(5, rawBottom + 5)
+                    var glassTop = rawTop - 4
+                    if reserved > 10, reserved <= rawTop + 2 { glassTop = reserved - 4 }
+                    if glassTop > glassBottom + 12 {
+                        let glass = CGRect(
+                            x: rect.minX - (screen?.frame.minX ?? 0),
+                            y: glassBottom,
+                            width: rect.width,
+                            height: glassTop - glassBottom
+                        )
+                        return snowRect(from: glass, size: size)
+                    }
+                }
             }
         }
+        // Upstream-style estimate from Dock preferences: no accessibility access,
+        // and follows the visibleFrame reserved strip at the screen bottom.
+        if reserved > 20 {
+            let width = estimatedWidth(screenWidth: size.width)
+            let glass = CGRect(
+                x: (size.width - width) / 2 - 8,
+                y: 5,
+                width: width + 16,
+                height: max(12, reserved - 9)
+            )
+            return snowRect(from: glass, size: size)
+        }
         let width = min(420, max(220, size.width * 0.32))
-        return CGRect(x: (size.width - width) / 2, y: 0, width: width, height: 64)
+        let glass = CGRect(x: (size.width - width) / 2 - 8, y: 5,
+                           width: width + 16, height: 64)
+        return snowRect(from: glass, size: size)
+    }
+
+    /// Upstream keeps the snow bank inside the Dock pill shoulders so it never
+    /// hangs over the rounded ends or floats above the Dock.
+    private static func snowRect(from glass: CGRect, size: CGSize) -> CGRect {
+        let inset: CGFloat = 6.5
+        let x = min(max(0, glass.minX + inset), max(0, size.width - 60))
+        let width = min(max(60, glass.width - inset * 2), size.width - x)
+        let y = min(max(0, glass.minY), max(0, size.height - 12))
+        let height = min(max(12, glass.height), size.height - y)
+        return CGRect(x: x, y: y, width: width, height: height)
+    }
+
+    private static func estimatedWidth(screenWidth: CGFloat) -> CGFloat {
+        let dock = UserDefaults(suiteName: "com.apple.dock")
+        let tile = CGFloat((dock?.object(forKey: "tilesize") as? Double) ?? 52)
+        let showRecents = (dock?.object(forKey: "show-recents") as? Bool) ?? true
+        let apps = (dock?.array(forKey: "persistent-apps") as? [[String: Any]]) ?? []
+        let others = (dock?.array(forKey: "persistent-others") as? [[String: Any]]) ?? []
+        let recents = showRecents ? ((dock?.array(forKey: "recent-apps") as? [[String: Any]]) ?? []) : []
+        var known = Set(["com.apple.finder"])
+        for item in apps + recents {
+            if let data = item["tile-data"] as? [String: Any],
+               let identifier = data["bundle-identifier"] as? String {
+                known.insert(identifier)
+            }
+        }
+        var runningExtra = 0
+        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
+            if let identifier = app.bundleIdentifier, !known.contains(identifier) { runningExtra += 1 }
+        }
+        let tiles = 1 + apps.count + recents.count + runningExtra + others.count + 1
+        let separators = (recents.count + runningExtra > 0) ? 2 : 1
+        let raw = CGFloat(max(6, tiles)) * (tile + 6.4) + CGFloat(separators) * 14 + 22
+        return max(340, min(screenWidth - 40, raw))
     }
 }
 
@@ -205,6 +263,27 @@ final class SnowDockScene {
     /// Local x of the Dock pile height map in scene coordinates.
     func dockPileOriginX() -> CGFloat { pileHolder.position.x }
 
+    /// Absolute scene y of the Dock snow surface at a scene x, if the column
+    /// belongs to the Dock pill. Mirrors upstream's dock-first landing test.
+    func surfaceY(at x: CGFloat) -> CGFloat? {
+        guard let pile,
+              x >= pileHolder.position.x,
+              x <= pileHolder.position.x + pile.width else { return nil }
+        return dockRect.maxY + pile.surface(at: x - pileHolder.position.x)
+    }
+
+    /// Adds snowfall to a Dock column, returning false when x is outside the
+    /// Dock pill so the caller can fall back to the ground pile.
+    @discardableResult
+    func addSnow(at x: CGFloat, amount: CGFloat) -> Bool {
+        guard let pile,
+              x >= pileHolder.position.x,
+              x <= pileHolder.position.x + pile.width,
+              let column = pile.column(at: x - pileHolder.position.x) else { return false }
+        pile.add(at: column, amount: amount)
+        return true
+    }
+
     private func rebuild() {
         root.removeAllChildren()
         animated.removeAll()
@@ -216,18 +295,18 @@ final class SnowDockScene {
         let width = min(max(80, dockRect.width), size.width)
         let left = min(max(0, dockRect.minX), max(0, size.width - width))
 
-        pileHolder.position = CGPoint(x: left - 5, y: top)
-        pile = SnowPile(width: width + 10,
+        pileHolder.position = CGPoint(x: left, y: top)
+        pile = SnowPile(width: width,
                         maxHeight: CGFloat(driftDepth) * 0.85,
                         parent: pileHolder)
         if let pile {
-            // Upstream `dockPile` is a real height map sitting on the pill.
-            // Seed it with a visibly uneven snow bank instead of the previous
-            // thin flat line, then let the plow clear it column by column.
+            // Upstream `dockPile` is a real height map sitting inside the Dock
+            // pill shoulders. Seed an uneven bank, then keep feeding it from
+            // falling flakes so the plow cannot leave the Dock permanently bare.
             for column in pile.heights.indices {
                 let x = CGFloat(column) * SnowPile.columnWidth
                 let drift = 2.6 * sin(x * 0.017 + 0.6) + 1.8 * sin(x * 0.041 + 2.1)
-                let amount = max(3.5, CGFloat(driftDepth) * 0.54 + drift)
+                let amount = max(6, CGFloat(driftDepth) * 0.62 + drift)
                 pile.heights[column] = min(pile.caps[column], amount)
             }
             pile.dirty = true

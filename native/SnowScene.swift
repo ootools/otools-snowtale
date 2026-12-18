@@ -112,6 +112,8 @@ import SpriteKit
                           originX: dockScene?.dockPileOriginX() ?? 0)
         cannon?.setDockRect(rect)
         buddies?.setDockRect(rect)
+        buddies?.setDockPile(dockScene?.dockPile(),
+                             originX: dockScene?.dockPileOriginX() ?? 0)
     }
 
     override func didChangeSize(_ oldSize: CGSize) {
@@ -196,7 +198,14 @@ import SpriteKit
             point.y -= flake.speed * dt
             if point.x < -40 { point.x = size.width + 20 }
             if point.x > size.width + 40 { point.x = -20 }
-            if point.y <= (pile?.surface(at: point.x) ?? 0) {
+            // Upstream lands on the Dock before the ground: without this,
+            // the Dock bank is seeded once and then only ever plowed away.
+            if let dock = dockScene, !dock.root.isHidden,
+               let dockY = dock.surfaceY(at: point.x), point.y <= dockY {
+                if accumulate { dock.addSnow(at: point.x, amount: flake.radius * 0.16) }
+                landed += 1
+                reset(flake)
+            } else if point.y <= (pile?.surface(at: point.x) ?? 0) {
                 if accumulate, let column = pile?.column(at: point.x) {
                     pile?.add(at: column, amount: flake.radius * 0.16)
                     landed += 1
