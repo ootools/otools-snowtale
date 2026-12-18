@@ -1,4 +1,5 @@
 dist-pack/
+tmp/
 target/
 lib/*.dll
 lib/*.so
