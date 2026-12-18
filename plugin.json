@@ -5,7 +5,7 @@
   "displayNameCN": "SnowTale 桌面飘雪",
   "developerName": "OTools",
   "summary": "SnowTale 桌面动态壁纸：Panel 主面板控制设置与音乐，可启动 Swift/SpriteKit 全屏降雪覆盖层；Dock 积雪、窗口顶部积雪/彩灯、可拖拽雪球、驯鹿雪橇、桌面伙伴与本地音乐导入由原生视图渲染。",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "minOtoolsVersion": "1.1.3",
   "icon": "logo.svg",
   "logo": "logo.svg",
