@@ -224,7 +224,12 @@ import SpriteKit
                             maxHeight: CGFloat(appliedDriftDepth),
                             parent: world)
         next.allowMoundGrowth = true
-        if let old { next.copySnow(from: old) }
+        if let old {
+            next.copySnow(from: old)
+        } else {
+            // Start from a natural, uneven drift instead of a dead-flat strip.
+            next.seedNaturalDrift()
+        }
         pile = next
     }
 
@@ -302,7 +307,16 @@ import SpriteKit
                let dockY = dock.surfaceY(at: point.x), point.y <= dockY {
                 // Upstream Cfg.dockGain = 3.0: Dock snow must build visibly
                 // from the empty height map instead of a hairline.
-                if accumulate { dock.addSnow(at: point.x, amount: flake.radius * 0.16 * 3.0) }
+                if accumulate {
+                    dock.addSnow(at: point.x, amount: flake.radius * 0.16 * 3.0)
+                    // Upstream also drops a little snow through the gap under
+                    // the Dock onto the ground bank at the same x. Without
+                    // this, the whole Dock span — including under the trash
+                    // icon — stays empty on the screen-bottom bank.
+                    if let column = pile?.column(at: point.x) {
+                        pile?.add(at: column, amount: flake.radius * 0.15)
+                    }
+                }
                 landed += 1
                 reset(flake)
                 continue

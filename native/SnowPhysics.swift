@@ -155,6 +155,39 @@ let snowLayers: [SnowLayer] = [
         dirty = true
     }
 
+    /// Deterministic smooth value noise (not a sine wave): builds an uneven,
+    /// natural-looking ground drift from the first frame. Upstream reaches a
+    /// similar shape after long-running snowfall plus clumps and snowballs;
+    /// seeding it keeps the wallpaper from starting as a dead-flat strip.
+    private static func noiseHash(_ i: Int) -> CGFloat {
+        var x = UInt(bitPattern: i) &* 0x9E3779B1 &+ 0x85EBCA6B
+        x ^= x >> 16
+        x &*= 0xC2B2AE35
+        x ^= x >> 13
+        return CGFloat(x & 0xFFFF) / 65535.0
+    }
+
+    func seedNaturalDrift() {
+        let count = heights.count
+        guard count > 1 else { return }
+        let octaves: [(CGFloat, CGFloat)] = [(0.0035, 1.0), (0.010, 0.45), (0.026, 0.2)]
+        for i in heights.indices {
+            let x = (CGFloat(i) + 0.5) * Self.columnWidth
+            var h: CGFloat = 0
+            for (freq, amp) in octaves {
+                let p = x * freq
+                let i0 = Int(floor(p))
+                let f = p - CGFloat(i0)
+                let s = f * f * (3 - 2 * f)
+                let n0 = Self.noiseHash(i0)
+                let n1 = Self.noiseHash(i0 &+ 1)
+                h += (n0 + (n1 - n0) * s) * amp
+            }
+            heights[i] = min(caps[i], max(0, h * maxHeight * 0.62))
+        }
+        dirty = true
+    }
+
     func copySnow(from old: SnowPile) {
         for i in heights.indices {
             let x = (CGFloat(i) + 0.5) * Self.columnWidth
