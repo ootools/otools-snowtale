@@ -71,6 +71,13 @@ import SpriteKit
             battery.setTargets { [weak men, weak cast] in
                 (men?.targetPoints() ?? []) + (cast?.targetPoints() ?? [])
             }
+            // Upstream cannon is raised by a real buddy, not a fixed reindeer
+            // prop; wire the existing cast and let it choose the shooter.
+            battery.setShooterProvider { [weak cast] in cast?.cannonShooter() }
+            battery.setShooterCallbacks(
+                facing: { [weak cast] index, dir in cast?.faceCannonShooter(index, dir: dir) },
+                fired: { [weak cast] index in cast?.animateCannonShooter(index) }
+            )
             battery.setHitHandler { [weak men, weak cast] point in
                 (men?.hit(at: point) ?? false) || (cast?.hit(at: point) ?? false)
             }
@@ -110,7 +117,6 @@ import SpriteKit
         plow?.setDockPile(dockScene?.dockPile(),
                           rect: rect,
                           originX: dockScene?.dockPileOriginX() ?? 0)
-        cannon?.setDockRect(rect)
         buddies?.setDockRect(rect)
         buddies?.setDockPile(dockScene?.dockPile(),
                              originX: dockScene?.dockPileOriginX() ?? 0)

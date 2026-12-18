@@ -336,6 +336,41 @@ final class SnowBuddyCast {
         dockPileOriginX = originX
     }
 
+    struct CannonShooter {
+        let index: Int
+        let x: CGFloat
+        let y: CGFloat
+    }
+
+    /// Upstream cannon easter egg is fired by whichever buddy triggers it,
+    /// not by a fixed reindeer prop. Return an existing buddy for the cannon
+    /// battery to stand beside.
+    func cannonShooter() -> CannonShooter? {
+        guard enabled, !root.isHidden, !buddies.isEmpty else { return nil }
+        let index = Int.random(in: buddies.indices)
+        let buddy = buddies[index]
+        return CannonShooter(index: index,
+                             x: buddy.node.position.x,
+                             y: buddy.node.position.y)
+    }
+
+    func faceCannonShooter(_ index: Int, dir: CGFloat) {
+        guard buddies.indices.contains(index) else { return }
+        buddies[index].dir = dir
+        buddies[index].node.xScale = dir < 0 ? -0.72 : 0.72
+    }
+
+    func animateCannonShooter(_ index: Int) {
+        guard buddies.indices.contains(index) else { return }
+        let paw = buddies[index].paw
+        paw.removeAllActions()
+        paw.run(.sequence([
+            .rotate(toAngle: 0.85, duration: 0.16),
+            .rotate(toAngle: -0.25, duration: 0.16),
+            .rotate(toAngle: 0, duration: 0.14),
+        ]))
+    }
+
     private func surfaceY(for buddy: Buddy) -> CGFloat {
         guard buddy.prefersDock, let pile = dockPile,
               buddy.x >= dockPileOriginX,

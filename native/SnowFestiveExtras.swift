@@ -963,9 +963,9 @@ final class SnowPlowRun {
 
 // MARK: - Reindeer snowball cannon (upstream fireSnowballCannon easter egg)
 
-/// Reindeer gunners on the Dock deploy red/gold snowball cannons. Upstream
-/// lets any buddy raise a cannon, so this local battery supports up to three
-/// simultaneous rigs instead of one shared prop.
+/// Upstream lets any buddy raise a red/gold snowball cannon. This battery
+/// borrows an existing buddy from SnowBuddyCast for each rig, supports up to
+/// three simultaneous cannons, and mirrors the upstream aim/direction math.
 @MainActor
 final class SnowCannonBattery {
     private struct Shot {
@@ -977,7 +977,7 @@ final class SnowCannonBattery {
     }
 
     private struct Rig {
-        let gunner: SKNode
+        let shooter: Int
         let cannon: SKNode
         var fuse: TimeInterval
         var life: TimeInterval
@@ -990,11 +990,13 @@ final class SnowCannonBattery {
     private var rigs: [Rig] = []
     private var shots: [Shot] = []
     private var targets: () -> [CGPoint] = { [] }
+    private var shooterProvider: () -> SnowBuddyCast.CannonShooter? = { nil }
+    private var shooterFacing: ((Int, CGFloat) -> Void)?
+    private var shooterFired: ((Int) -> Void)?
     private var forcedTargets: [CGPoint] = []
     private var bodyTex: SKTexture?
     private var speckTex: SKTexture?
     private var size: CGSize = .zero
-    private var dockRect: CGRect = .zero
     private var enabled = true
     private var timer: TimeInterval = 9
     private(set) var fired: UInt64 = 0
@@ -1009,8 +1011,15 @@ final class SnowCannonBattery {
     }
 
     func resize(_ next: CGSize) { size = next }
-    func setDockRect(_ rect: CGRect) { dockRect = rect }
     func setTargets(_ provider: @escaping () -> [CGPoint]) { targets = provider }
+    func setShooterProvider(_ provider: @escaping () -> SnowBuddyCast.CannonShooter?) {
+        shooterProvider = provider
+    }
+    func setShooterCallbacks(facing: @escaping (Int, CGFloat) -> Void,
+                             fired: @escaping (Int) -> Void) {
+        shooterFacing = facing
+        shooterFired = fired
+    }
     func setEnabled(_ on: Bool) {
         enabled = on
         root.isHidden = !on
@@ -1053,32 +1062,21 @@ final class SnowCannonBattery {
 
     private func fire() {
         guard bodyTex != nil, speckTex != nil, rigs.count < Self.maxRigs,
-              size.width > 100 else { return }
-        let candidates = targets().filter { abs($0.x - size.width * 0.5) > 40 }
+              size.width > 100, let shooter = shooterProvider() else { return }
+        // Upstream excludes the shooter itself and requires a visible distance.
+        let candidates = targets().filter {
+            let distance = abs($0.x - shooter.x)
+            return distance > 75 && distance < 560
+        }
         let destination = forcedTargets.isEmpty
-            ? (candidates.randomElement() ?? CGPoint(x: size.width * 0.72, y: 70))
+            ? (candidates.randomElement() ?? CGPoint(x: shooter.x + (shooter.x < size.width * 0.5 ? 180 : -180),
+                                                     y: shooter.y + 60))
             : forcedTargets.removeFirst()
 
-        let slot = Int(fired % UInt64(Self.maxRigs))
-        let fractions: [CGFloat] = [0.18, 0.5, 0.82]
-        let gunnerX: CGFloat
-        let baseY: CGFloat
-        if dockRect.width > 40 {
-            gunnerX = dockRect.minX + dockRect.width * fractions[slot]
-            baseY = min(max(0, dockRect.maxY), size.height)
-        } else {
-            gunnerX = size.width * fractions[slot]
-            baseY = 2
-        }
-        let dir: CGFloat = destination.x >= gunnerX ? 1 : -1
+        let dir: CGFloat = destination.x >= shooter.x ? 1 : -1
+        shooterFacing?(shooter.index, dir)
 
-        let gunner = makeGallopingDeer(lead: slot == 0, phase: Double(slot) * 0.09)
-        gunner.yScale = 0.42
-        gunner.xScale = dir * 0.42
-        gunner.position = CGPoint(x: gunnerX, y: baseY)
-        root.addChild(gunner)
-
-        let cannonPos = CGPoint(x: gunnerX + dir * 20, y: baseY)
+        let cannonPos = CGPoint(x: shooter.x + dir * 26, y: shooter.y)
         let rawDx = max(60, abs(destination.x - cannonPos.x))
         let rawDy = destination.y - (cannonPos.y + 16)
         let aim = max(0.34, min(0.70, atan2(rawDy + rawDx * 0.42, rawDx)))
@@ -1091,8 +1089,9 @@ final class SnowCannonBattery {
 
         let muzzle = CGPoint(x: cannonPos.x + dir * cos(aim) * 22,
                              y: cannonPos.y + 11 + sin(aim) * 22)
-        rigs.append(Rig(gunner: gunner, cannon: built.node, fuse: 0.5, life: 2.8,
+        rigs.append(Rig(shooter: shooter.index, cannon: built.node, fuse: 0.5, life: 2.8,
                         muzzle: muzzle, target: destination, dir: dir))
+        shooterFired?(shooter.index)
         fired += 1
         xBurst(in: root, at: CGPoint(x: cannonPos.x, y: cannonPos.y + 16),
                count: 7, radius: 2.2, z: 11)
@@ -1139,7 +1138,6 @@ final class SnowCannonBattery {
                        tint: NSColor(calibratedWhite: 0.96, alpha: 0.7), z: 12)
             }
             if rig.life <= 0 {
-                rig.gunner.run(.sequence([.fadeOut(withDuration: 0.24), .removeFromParent()]))
                 rig.cannon.run(.sequence([.group([.scale(to: 0.1, duration: 0.24),
                                                   .fadeOut(withDuration: 0.24)]),
                                           .removeFromParent()]))
@@ -1185,7 +1183,6 @@ final class SnowCannonBattery {
 
     func remove() {
         for rig in rigs {
-            rig.gunner.removeAllActions(); rig.gunner.removeFromParent()
             rig.cannon.removeAllActions(); rig.cannon.removeFromParent()
         }
         rigs.removeAll()

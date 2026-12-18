@@ -11,7 +11,7 @@
     "Sources/SnowScene+Buddies.swift",
     "Sources/SnowScene+Festive.swift"
   ],
-  "scope": "Desktop-covering transparent SpriteKit overlay with upstream three snow layers and textures, ground/Dock pile height maps, ground and Dock snowplows, plow-triggered dodge jumps, a single SnowReindeerTeam four-reindeer Santa sleigh flyover (the older local SnowFlyover was removed), six upstream buddy kinds with per-kind counts 0...3 (14 total), textured snowmen, reindeer snowball cannon, enlarged garland bulbs with white cores, four garland presets/twinkle, tree placement, plow style/speed, flake size, drift depth, battery saver, Panel settings and the five CC BY 4.0 built-in holiday tracks. Pointer dragging, third-party window snow/garlands, Dock hover shake, the standalone screensaver and standalone AppDelegate/PanelUI controls are intentionally not ported.",
+  "scope": "Desktop-covering transparent SpriteKit overlay with upstream three snow layers and textures, ground/Dock pile height maps, ground and Dock snowplows, plow-triggered dodge jumps, a single SnowReindeerTeam four-reindeer Santa sleigh flyover (the older local SnowFlyover was removed), six upstream buddy kinds with per-kind counts 0...3 (14 total), textured snowmen, buddy-triggered snowball cannon, enlarged garland bulbs with white cores, four garland presets/twinkle, tree placement, plow style/speed, flake size, drift depth, battery saver, Panel settings and the five CC BY 4.0 built-in holiday tracks. Pointer dragging, third-party window snow/garlands, Dock hover shake, the standalone screensaver and standalone AppDelegate/PanelUI controls are intentionally not ported.",
   "excluded": [
     "pointer-driven snowball dragging and stacking",
     "third-party window tracking",
