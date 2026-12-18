@@ -409,42 +409,42 @@ private func makeSnowmanFace(headRadius r: CGFloat) -> (SKNode, SKNode) {
     root.setScale(scale)
     let coal = NSColor(calibratedWhite: 0.08, alpha: 1)
     let brown = NSColor(calibratedRed: 0.42, green: 0.28, blue: 0.16, alpha: 1)
-    guard radii.count == 3 else { return root }
-    let bottomR = radii[0], midR = radii[1], headR = radii[2]
-    // Upstream stacking: each upper ball rests at under.y + under.r + r*0.82.
-    let bottom = makeSnowballNode(radius: bottomR, bodyTex: bodyTex, speckTex: speckTex)
-    bottom.position = CGPoint(x: 0, y: bottomR)
-    bottom.zPosition = 6.5
-    root.addChild(bottom)
-    let midY = bottomR + bottomR + midR * 0.82
-    let mid = makeSnowballNode(radius: midR, bodyTex: bodyTex, speckTex: speckTex)
-    mid.position = CGPoint(x: 0, y: midY)
-    mid.zPosition = 6.8
-    root.addChild(mid)
-    let headY = midY + midR + headR * 0.82
+    guard radii.count == 2 else { return root }
+    let bodyR = radii[0], headR = radii[1]
+    // Two-ball Dock snowman: the former oversized bottom ball is removed.
+    let bodyY = bodyR
+    let body = makeSnowballNode(radius: bodyR, bodyTex: bodyTex, speckTex: speckTex)
+    body.position = CGPoint(x: 0, y: bodyY)
+    body.zPosition = 6.8
+    root.addChild(body)
+    let headY = bodyY + bodyR + headR * 0.82
     let head = makeSnowballNode(radius: headR, bodyTex: bodyTex, speckTex: speckTex)
     head.position = CGPoint(x: 0, y: headY)
     head.zPosition = 7.1
     root.addChild(head)
-    // face on the head (local coordinates relative to head centre)
+    // The face is a root-level node here, so it must sit above the head ball;
+    // at the old z=0.5 the head covered the eyes and carrot nose completely.
     let (face, _) = makeSnowmanFace(headRadius: headR)
     face.position = CGPoint(x: 0, y: headY)
+    face.zPosition = 7.2
     root.addChild(face)
-    // three coal buttons on the middle ball
-    for k in 0..<3 {
-        root.addChild(xCircle(max(0.8, midR * 0.07), coal, CGPoint(x: 0, y: midY + midR * (0.35 - 0.33 * CGFloat(k)))))
+    // two coal buttons on the body ball
+    for k in 0..<2 {
+        root.addChild(xCircle(max(0.8, bodyR * 0.07), coal,
+                              CGPoint(x: 0, y: bodyY + bodyR * (0.28 - 0.42 * CGFloat(k))), z: 7.0))
     }
-    // stick arms from the middle ball
+    // stick arms from the body ball
     for sx: CGFloat in [-1, 1] {
         let arm = CGMutablePath()
-        arm.move(to: CGPoint(x: sx * midR * 0.85, y: midY + midR * 0.15))
-        arm.addLine(to: CGPoint(x: sx * midR * 1.75, y: midY + midR * 0.65))
-        arm.move(to: CGPoint(x: sx * midR * 1.4, y: midY + midR * 0.45))
-        arm.addLine(to: CGPoint(x: sx * midR * 1.55, y: midY + midR * 0.85))
+        arm.move(to: CGPoint(x: sx * bodyR * 0.85, y: bodyY + bodyR * 0.15))
+        arm.addLine(to: CGPoint(x: sx * bodyR * 1.75, y: bodyY + bodyR * 0.65))
+        arm.move(to: CGPoint(x: sx * bodyR * 1.4, y: bodyY + bodyR * 0.45))
+        arm.addLine(to: CGPoint(x: sx * bodyR * 1.55, y: bodyY + bodyR * 0.85))
         let stick = SKShapeNode(path: arm)
         stick.strokeColor = brown
-        stick.lineWidth = max(1.2, midR * 0.09)
+        stick.lineWidth = max(1.2, bodyR * 0.09)
         stick.lineCap = .round
+        stick.zPosition = 7.0
         root.addChild(stick)
     }
     return root
@@ -511,8 +511,8 @@ final class SnowmanFight {
         let centre = dockRect.minX + dockRect.width / 2
         let baseX = dockRect.width > 100 ? centre : size.width * 0.5
         let span = dockRect.width > 100 ? min(dockRect.width * 0.5, 240) : min(size.width * 0.4, 300)
-        // Upstream Dock snowman radii, verbatim from buildRandomSnowman().
-        let radii: [CGFloat] = [17, 12.5, 9]
+        // Two-ball Dock snowman; the former 17pt bottom ball made the pair too tall.
+        let radii: [CGFloat] = [12.5, 9]
         guard let bodyTex, let speckTex else { return }
         for (idx, offset) in [-span / 2, span / 2].enumerated() {
             let man = makeSnowman(radii: radii, scale: 0.95, bodyTex: bodyTex, speckTex: speckTex)
