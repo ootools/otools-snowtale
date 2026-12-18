@@ -11,6 +11,8 @@ struct SnowTrackedWindow {
     let rect: CGRect
     let owner: String
     let bundleId: String
+    /// Host z-order from CGWindowListCopyWindowInfo (0 = frontmost).
+    let order: Int
 }
 
 @MainActor
@@ -32,6 +34,11 @@ final class SnowWindowOverlay {
         var heights: [CGFloat]
         var dirty = true
         private var preset = -1
+        /// Columns hidden behind a window in front (upstream computeOcclusion).
+        private var occ: [Bool] = []
+        /// True when the window's top edge midpoint is covered by a front
+        /// window, so the garland is hidden (upstream syncWindowGarlands).
+        private var garlandOccluded = false
 
         init(id: UInt64, rect: CGRect, preset: Int) {
             self.id = id
@@ -41,6 +48,7 @@ final class SnowWindowOverlay {
             width = rect.width
             let count = max(4, min(320, Int(ceil(width / 12))))
             heights = Array(repeating: 0, count: count)
+            occ = Array(repeating: false, count: count)
             root.zPosition = 12
             // The cap path is drawn in local coordinates from (0,0) to
             // (width,0); without anchoring the node to the window's top-left
@@ -69,7 +77,9 @@ final class SnowWindowOverlay {
             guard local >= 0, local < width else { return nil }
             let step = width / CGFloat(heights.count)
             let index = Int(local / step)
-            return heights.indices.contains(index) ? index : nil
+            guard heights.indices.contains(index) else { return nil }
+            if occ.indices.contains(index), occ[index] { return nil }
+            return index
         }
 
         func surface(at x: CGFloat) -> CGFloat {
@@ -83,10 +93,40 @@ final class SnowWindowOverlay {
             for (offset, weight) in [(0, CGFloat(1)), (-1, 0.6), (1, 0.6)] {
                 let index = column + offset
                 guard heights.indices.contains(index) else { continue }
+                if occ.indices.contains(index), occ[index] { continue }
                 heights[index] = min(16, heights[index] + amount * weight)
             }
             dirty = true
             return true
+        }
+
+        /// Marks columns/top-edge pixels covered by windows in front and clears
+        /// their snow so a background window's decoration never draws over a
+        /// foreground window (upstream computeOcclusion + syncWindowGarlands).
+        func setOcclusion(frontRects: [CGRect]) {
+            let step = width / CGFloat(heights.count)
+            var changed = false
+            if occ.count != heights.count {
+                occ = Array(repeating: false, count: heights.count)
+                changed = true
+            }
+            for index in heights.indices {
+                let gx = minX + (CGFloat(index) + 0.5) * step
+                let point = CGPoint(x: gx, y: topY + 1)
+                let covered = frontRects.contains { $0.contains(point) }
+                if covered != occ[index] {
+                    occ[index] = covered
+                    if covered { heights[index] = 0 }
+                    changed = true
+                }
+            }
+            let topMid = CGPoint(x: minX + width / 2, y: topY - 2)
+            let garlandHidden = frontRects.contains { $0.contains(topMid) }
+            if garlandHidden != garlandOccluded {
+                garlandOccluded = garlandHidden
+                changed = true
+            }
+            if changed { dirty = true }
         }
 
         func redraw() {
@@ -96,7 +136,8 @@ final class SnowWindowOverlay {
             let step = width / CGFloat(heights.count)
             path.move(to: .zero)
             for (index, height) in heights.enumerated() {
-                path.addLine(to: CGPoint(x: (CGFloat(index) + 0.5) * step, y: height))
+                let visible = !(occ.indices.contains(index) && occ[index])
+                path.addLine(to: CGPoint(x: (CGFloat(index) + 0.5) * step, y: visible ? height : 0))
             }
             path.addLine(to: CGPoint(x: width, y: 0))
             path.closeSubpath()
@@ -143,8 +184,13 @@ final class SnowWindowOverlay {
             for index in 0..<count {
                 let u = (CGFloat(index) + 0.5) / CGFloat(count)
                 let x = left + u * span
-                let sag = 4 * (u * CGFloat(swags)).truncatingRemainder(dividingBy: 1)
-                let bulbY = 1 - sag * (1 - sag) * 9 - 2
+                // Local position inside one swag; must stay in [0,1] so the
+                // bulb hangs on the wire instead of scattering into the window
+                // body (the old `4 * remainder` went negative above 1).
+                let localU = (u * CGFloat(swags)).truncatingRemainder(dividingBy: 1)
+                // Matches the wire quad-curve y = 1 - 20u(1-u) at this u,
+                // hanging 1pt below it.
+                let bulbY = 1 - 20 * localU * (1 - localU) - 1
                 let node = SKSpriteNode(texture: glow)
                 node.size = CGSize(width: 13, height: 13)
                 node.blendMode = .add
@@ -159,16 +205,17 @@ final class SnowWindowOverlay {
         }
 
         func update(time: CGFloat, twinkle: CGFloat, garlands: Bool) {
+            let visible = garlands && !garlandOccluded
             guard !bulbs.isEmpty else { return }
             let frequency = 1 + twinkle * 5
             let amplitude = 0.12 + twinkle * 0.14
             for (index, bulb) in bulbs.enumerated() {
-                bulb.isHidden = !garlands
-                guard garlands else { continue }
+                bulb.isHidden = !visible
+                guard visible else { continue }
                 let phase = phases.indices.contains(index) ? phases[index] : 0
                 bulb.alpha = 0.55 + amplitude * (0.5 + 0.5 * sin(time * frequency + phase))
             }
-            wire.isHidden = !garlands
+            wire.isHidden = !visible
         }
 
         func remove() {
@@ -243,8 +290,18 @@ final class SnowWindowOverlay {
 
     private func apply(_ list: [[String: Any]]) {
         let display = NSScreen.main?.frame ?? CGRect(origin: .zero, size: sceneSize)
-        var seen: Set<UInt64> = []
-        var tracked: [SnowTrackedWindow] = []
+        // Build every visible layer-0 window first (including ones too large to
+        // decorate) so they still act as occluders for windows behind them.
+        struct Entry {
+            let id: UInt64
+            let order: Int
+            let hasOrder: Bool
+            let rect: CGRect
+            let owner: String
+            let bundleId: String
+            let decorate: Bool
+        }
+        var entries: [Entry] = []
         for item in list {
             guard let rawId = item["id"] as? NSNumber,
                   let x = (item["x"] as? NSNumber)?.doubleValue,
@@ -254,6 +311,8 @@ final class SnowWindowOverlay {
                   let layer = (item["layer"] as? NSNumber)?.intValue,
                   layer == 0 else { continue }
             let id = rawId.uint64Value
+            let orderNumber = item["order"] as? NSNumber
+            let order = orderNumber?.intValue ?? Int.max
             let global = CGRect(x: x, y: y, width: width, height: height)
             // CGWindow bounds use a top-left origin; SpriteKit uses bottom-left.
             let local = CGRect(
@@ -267,26 +326,45 @@ final class SnowWindowOverlay {
                   local.maxY > 0, local.minY < sceneSize.height else { continue }
             // A nearly full-screen window is not a Desk accessory edge: tracking
             // it would make one cap swallow every flake and visually freeze the
-            // snowfall at the top edge. Keep only ordinary on-screen windows.
+            // snowfall at the top edge. Keep only ordinary on-screen windows —
+            // but still use full-screen windows as occluders.
             let coversScreen = local.width >= sceneSize.width * 0.96
                 && local.height >= sceneSize.height * 0.96
-            if coversScreen { continue }
-            seen.insert(id)
-            tracked.append(SnowTrackedWindow(id: id, rect: local,
-                                             owner: item["owner"] as? String ?? "",
-                                             bundleId: item["bundleId"] as? String ?? ""))
-            if let cap = caps[id] {
-                // Follow the window when the user moves or resizes it.
-                cap.minX = local.minX
-                cap.bottomY = local.minY
-                cap.topY = local.maxY
-                cap.width = local.width
-                cap.root.position = CGPoint(x: local.minX, y: local.maxY)
+            entries.append(Entry(id: id, order: order, hasOrder: orderNumber != nil,
+                                 rect: local,
+                                 owner: item["owner"] as? String ?? "",
+                                 bundleId: item["bundleId"] as? String ?? "",
+                                 decorate: !coversScreen))
+        }
+        let ordered = entries.sorted { $0.order < $1.order }
+        // Older hosts omit `order`; in that case skip occlusion rather than
+        // guessing an arbitrary front-to-back sequence.
+        let occlusionAvailable = ordered.allSatisfy { $0.hasOrder }
+        var seen: Set<UInt64> = []
+        var tracked: [SnowTrackedWindow] = []
+        for (index, entry) in ordered.enumerated() where entry.decorate {
+            seen.insert(entry.id)
+            tracked.append(SnowTrackedWindow(id: entry.id, rect: entry.rect,
+                                             owner: entry.owner,
+                                             bundleId: entry.bundleId,
+                                             order: entry.order))
+            let cap: Cap
+            if let existing = caps[entry.id] {
+                existing.minX = entry.rect.minX
+                existing.bottomY = entry.rect.minY
+                existing.topY = entry.rect.maxY
+                existing.width = entry.rect.width
+                existing.root.position = CGPoint(x: entry.rect.minX, y: entry.rect.maxY)
+                cap = existing
             } else {
-                let cap = Cap(id: id, rect: local, preset: preset)
-                caps[id] = cap
-                root.addChild(cap.root)
+                let created = Cap(id: entry.id, rect: entry.rect, preset: preset)
+                caps[entry.id] = created
+                root.addChild(created.root)
+                cap = created
             }
+            // Any window in front of this one hides the parts it covers.
+            let frontRects = occlusionAvailable ? ordered.prefix(index).map { $0.rect } : []
+            cap.setOcclusion(frontRects: frontRects)
         }
         for id in caps.keys where !seen.contains(id) {
             caps.removeValue(forKey: id)?.remove()
