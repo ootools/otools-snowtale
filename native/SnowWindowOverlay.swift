@@ -25,10 +25,10 @@ final class SnowWindowOverlay {
         private let wire = SKShapeNode()
         private var bulbs: [SKSpriteNode] = []
         private var phases: [CGFloat] = []
-        let minX: CGFloat
-        let bottomY: CGFloat
-        let topY: CGFloat
-        let width: CGFloat
+        var minX: CGFloat
+        var bottomY: CGFloat
+        var topY: CGFloat
+        var width: CGFloat
         var heights: [CGFloat]
         var dirty = true
         private var preset = -1
@@ -42,6 +42,11 @@ final class SnowWindowOverlay {
             let count = max(4, min(320, Int(ceil(width / 12))))
             heights = Array(repeating: 0, count: count)
             root.zPosition = 12
+            // The cap path is drawn in local coordinates from (0,0) to
+            // (width,0); without anchoring the node to the window's top-left
+            // corner every window's snow piled up at the scene origin (screen
+            // bottom-left), showing as an extra flat white band at the bottom.
+            root.position = CGPoint(x: minX, y: topY)
             shade.fillColor = NSColor(calibratedRed: 0.58, green: 0.68, blue: 0.88, alpha: 0.5)
             shade.strokeColor = .clear
             shade.position.y = -1.2
@@ -270,7 +275,14 @@ final class SnowWindowOverlay {
             tracked.append(SnowTrackedWindow(id: id, rect: local,
                                              owner: item["owner"] as? String ?? "",
                                              bundleId: item["bundleId"] as? String ?? ""))
-            if caps[id] == nil {
+            if let cap = caps[id] {
+                // Follow the window when the user moves or resizes it.
+                cap.minX = local.minX
+                cap.bottomY = local.minY
+                cap.topY = local.maxY
+                cap.width = local.width
+                cap.root.position = CGPoint(x: local.minX, y: local.maxY)
+            } else {
                 let cap = Cap(id: id, rect: local, preset: preset)
                 caps[id] = cap
                 root.addChild(cap.root)
