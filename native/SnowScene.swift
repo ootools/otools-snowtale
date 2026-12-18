@@ -206,6 +206,14 @@ import SpriteKit
         } else if wallpaperMode {
             next.seedWallpaperDrift()
         }
+        // The full-width ground bank reads as a hard strip under the Dock and
+        // buries the interactive snowballs. In wallpaper mode the Dock bank is
+        // the only visible accumulation; flakes and balls land on screen bottom.
+        if wallpaperMode {
+            next.body.isHidden = true
+            next.shade.isHidden = true
+            next.rim.isHidden = true
+        }
         pile = next
     }
 
@@ -265,9 +273,9 @@ import SpriteKit
         windowOverlay?.update(time: time)
         interactiveBalls?.update(dt: TimeInterval(dt)) { [weak self] x in
             guard let self else { return 0 }
-            // Snowballs belong on the ground/Dock bank, never on a window cap.
-            // Feeding windowOverlay.surfaceY here parked them along window tops.
-            return pile?.surface(at: x) ?? 0
+            // Snowballs belong on the screen bottom, never on a window cap or
+            // on the hidden full-width ground bank.
+            return wallpaperMode ? 0 : (pile?.surface(at: x) ?? 0)
         }
         updateMouseCapture()
         let gust = 14 * sin(time * 0.11) + 9 * sin(time * 0.37 + 1.3) + 6 * sin(time * 0.9 + 0.4)
@@ -300,8 +308,9 @@ import SpriteKit
                 landed += 1
             }
             flake.node.isHidden = wallpaperMode && (windowOverlay?.contains(point) ?? false)
-            if point.y <= (pile?.surface(at: point.x) ?? 0) {
-                if accumulate, let column = pile?.column(at: point.x) {
+            let groundY = wallpaperMode ? 0 : (pile?.surface(at: point.x) ?? 0)
+            if point.y <= groundY {
+                if accumulate, !wallpaperMode, let column = pile?.column(at: point.x) {
                     pile?.add(at: column, amount: flake.radius * 0.16)
                     landed += 1
                 }
