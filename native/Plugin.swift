@@ -27,6 +27,29 @@ public func setNativeHostCall(_ callback: NativeHostCall?) {
     HostCallBridge.shared.install(callback)
 }
 
+/// Generic request/response correlation for host capabilities that answer
+/// asynchronously (file picker, window list). The host echoes requestId in
+/// `view_event`; no plugin state is shared with other views or generations.
+private final class PendingHostCalls {
+    static let shared = PendingHostCalls()
+    private let lock = NSLock()
+    private var handlers: [UInt64: ([String: Any]) -> Void] = [:]
+
+    func install(_ id: UInt64, _ handler: @escaping ([String: Any]) -> Void) {
+        guard id != 0 else { return }
+        lock.lock(); handlers[id] = handler; lock.unlock()
+    }
+
+    func take(_ id: UInt64) -> (([String: Any]) -> Void)? {
+        lock.lock(); defer { lock.unlock() }
+        return handlers.removeValue(forKey: id)
+    }
+
+    func clear() {
+        lock.lock(); handlers.removeAll(); lock.unlock()
+    }
+}
+
 private enum ThreadDiagnostics {
     private static let lock = NSLock()
     private static var violations: UInt64 = 0
@@ -217,6 +240,15 @@ final class SnowStatusController: NSObject {
         return postHostCall(from: view, action: action, payload: payload)
     }
 
+    /// Posts a view-scoped host call and routes its later `view_event` result
+    /// to `completion`. Callers must not assume the callback is synchronous.
+    static func requestHostData(action: String, payload: [String: Any],
+                                completion: @escaping ([String: Any]) -> Void) -> UInt64 {
+        let id = postMainSceneHostCall(action: action, payload: payload)
+        PendingHostCalls.shared.install(id, completion)
+        return id
+    }
+
     /// The scene button opens the plugin's own settings view. If that window is
     /// already alive, only re-show it instead of replacing the live NSView.
     static func requestSettings(from scene: SKScene) -> UInt64 {
@@ -391,6 +423,10 @@ public func viewEvent(_ handle: UInt, _ pointer: UnsafePointer<UInt8>?, _ length
     guard ThreadDiagnostics.allowViewCallback(), let data = bytes(pointer, length),
           let value = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
           value["type"] as? String == "hostCallResult" else { return }
+    let requestId = (value["requestId"] as? NSNumber)?.uint64Value ?? 0
+    if let handler = PendingHostCalls.shared.take(requestId) {
+        main { handler(value) }
+    }
     MainActor.assumeIsolated { SnowRuntime.recordHostCallResult(handle: handle, result: value) }
 }
 
@@ -437,6 +473,22 @@ private func dispatch(_ request: [String: Any]) -> [String: Any] {
             SnowMusic.shared.configure(pluginDir: request["pluginDir"] as? String)
             return SnowMusic.shared.action(payload)
         }
+    case "importMusic":
+        // Local file selection is a generic host capability; the plugin only
+        // supplies the accepted audio extensions and persists the result.
+        let id: UInt64 = main {
+            SnowMusic.shared.configure(pluginDir: request["pluginDir"] as? String)
+            return SnowRuntime.requestHostData(
+                action: "files.open",
+                payload: ["extensions": ["mp3", "m4a", "wav", "aiff"], "multiple": true]
+            ) { result in
+                guard result["ok"] as? Bool == true else { return }
+                let data = result["data"] as? [String: Any]
+                let paths = (data?["paths"] as? [String]) ?? []
+                _ = SnowMusic.shared.importLocal(paths: paths)
+            }
+        }
+        return ["ok": true, "data": ["requestId": id]]
     case "openSettings":
         return ["ok": true, "data": ["requestId": main { SnowRuntime.requestSettingsFromFirstView() }]]
     case "openHostSettings":
@@ -487,6 +539,7 @@ private func dispatch(_ request: [String: Any]) -> [String: Any] {
         // Swift module name, so a fresh generation can register its own classes
         // while this image stays resident. Stop only this image's background
         // work; never touch another generation's state.
+        PendingHostCalls.shared.clear()
         let state = main { () -> [String: Any] in
             guard SnowRuntime.views.isEmpty else {
                 return ["stopped": false, "live": SnowRuntime.views.count,

@@ -119,6 +119,7 @@
             <button id="toggle" class="primary">播放</button>
             <button id="next">下一首</button>
             <button id="shuffle">随机：关</button>
+            <button id="importMusic">＋ 本地歌曲</button>
           </div>
           <div class="row" style="margin-top:12px"><label>音量</label><input type="range" id="volume" min="0" max="1" step="0.02" /><span class="value" id="volume-v"></span></div>
           <div class="tracks" id="tracks"></div>
@@ -167,6 +168,9 @@
           <div class="row"><label>雪人</label><input type="checkbox" id="snowmen" /></div>
           <div class="row"><label>彩灯配色</label><select id="garlandPreset"><option value="0">经典红绿金</option><option value="1">暖光</option><option value="2">冰晶蓝</option><option value="3">糖果色</option></select></div>
           <div class="row"><label>彩灯闪烁</label><input type="range" id="garlandTwinkle" min="0" max="1" step="0.05" /><span class="value" id="garlandTwinkle-v"></span></div>
+          <div class="row"><label>窗口顶部积雪</label><input type="checkbox" id="windowTopSnow" /></div>
+          <div class="row"><label>窗口彩灯</label><input type="checkbox" id="windowGarlands" /></div>
+          <div class="row"><label>可抓雪球（关闭穿透时）</label><input type="checkbox" id="interactiveSnowballs" /></div>
           <div class="row"><label>飞过雪橇</label><input type="checkbox" id="flyingSleigh" /></div>
           <div class="row"><label>驯鹿飞过间隔(秒)</label><input type="range" id="reindeerInterval" min="60" max="1800" step="30" /><span class="value" id="reindeerInterval-v"></span></div>
           <div class="row"><label>圣诞老人随驯鹿</label><input type="checkbox" id="santaWithReindeer" /></div>
@@ -280,6 +284,9 @@
       $('reindeerInterval-v').textContent = s.reindeerInterval + 's';
       $('santaWithReindeer').checked = !!s.santaWithReindeer;
       $('saveBattery').checked = !!s.saveBattery;
+      $('windowTopSnow').checked = !!s.windowTopSnow;
+      $('windowGarlands').checked = !!s.windowGarlands;
+      $('interactiveSnowballs').checked = !!s.interactiveSnowballs;
       $('spaceBehavior').value = s.spaceBehavior || 'all';
       $('follow').value = s.follow || 'none';
       applying = false;
@@ -292,7 +299,8 @@
       (m.tracks || []).forEach((track, index) => {
         const row = document.createElement('div');
         row.className = 'track' + (index === m.currentIndex ? ' active' : '');
-        row.innerHTML = '<span>' + (index + 1) + '. ' + track.title + '</span><small>' + (track.subtitle || '') + '</small>';
+        row.innerHTML = '<span>' + (index + 1) + '. ' + track.title
+          + (track.isLocal ? ' · 本地' : '') + '</span><small>' + (track.subtitle || '') + '</small>';
         row.onclick = () => runMusic('setTrack', { index });
         list.appendChild(row);
       });
@@ -435,7 +443,7 @@
     $('plowStyle').addEventListener('change', (e) => patch({ plowStyle: Number(e.target.value) }));
     bindRange('wind', 'wind', (v) => v.toFixed(2));
     bindRange('alpha', 'alpha', (v) => Math.round(v * 100) + '%');
-    ['accumulation', 'clickThrough', 'alwaysOnTop', 'dockScene', 'buddies', 'garlands', 'flyingSleigh', 'snowmen', 'snowballFight', 'snowplow', 'treeEnabled', 'santaWithReindeer', 'saveBattery'].forEach((id) => bindToggle(id, id));
+    ['accumulation', 'clickThrough', 'alwaysOnTop', 'dockScene', 'buddies', 'garlands', 'windowTopSnow', 'windowGarlands', 'interactiveSnowballs', 'flyingSleigh', 'snowmen', 'snowballFight', 'snowplow', 'treeEnabled', 'santaWithReindeer', 'saveBattery'].forEach((id) => bindToggle(id, id));
     bindSelect('spaceBehavior', 'spaceBehavior');
     bindSelect('follow', 'follow');
     $('garlandPreset').addEventListener('change', (event) => patch({ garlandPreset: Number(event.target.value) }));
@@ -452,6 +460,23 @@
     $('toggle').onclick = () => runMusic('toggle');
     $('next').onclick = () => runMusic('next');
     $('shuffle').onclick = () => runMusic('shuffle');
+    $('importMusic').onclick = async () => {
+      try {
+        const result = unwrap(await invoke('importMusic'));
+        if (!result || !result.requestId) throw new Error('宿主不支持文件选择');
+        setStatus('已打开本地歌曲选择框');
+        // The native picker is modal; this loop resumes after it closes.
+        for (let i = 0; i < 30; i++) {
+          await new Promise((resolve) => setTimeout(resolve, 250));
+          const before = document.querySelectorAll('#tracks .track').length;
+          renderMusic(unwrap(await invoke('music')));
+          if (document.querySelectorAll('#tracks .track').length !== before) break;
+        }
+        setStatus('本地歌曲已更新');
+      } catch (error) {
+        setStatus('导入失败：' + errorText(error), true);
+      }
+    };
     $('volume').addEventListener('input', (event) => {
       const value = Number(event.target.value);
       $('volume-v').textContent = Math.round(value * 100) + '%';

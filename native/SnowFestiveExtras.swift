@@ -11,7 +11,7 @@ import SpriteKit
 // MARK: - Small shape helpers (file-scoped to avoid clashing with other files)
 
 @inline(__always)
-private func xFill(_ node: SKShapeNode, _ color: NSColor, _ point: CGPoint,
+func xFill(_ node: SKShapeNode, _ color: NSColor, _ point: CGPoint,
                    z: CGFloat = 0, stroke: NSColor? = nil, lineWidth: CGFloat = 0) -> SKShapeNode {
     node.fillColor = color
     node.strokeColor = stroke ?? .clear
@@ -39,7 +39,7 @@ private func xEllipse(_ size: CGSize, _ color: NSColor, _ point: CGPoint, z: CGF
     xFill(SKShapeNode(ellipseOf: size), color, point, z: z)
 }
 
-private func xCircle(_ radius: CGFloat, _ color: NSColor, _ point: CGPoint, z: CGFloat = 0) -> SKShapeNode {
+func xCircle(_ radius: CGFloat, _ color: NSColor, _ point: CGPoint, z: CGFloat = 0) -> SKShapeNode {
     xFill(SKShapeNode(circleOfRadius: radius), color, point, z: z)
 }
 
@@ -314,7 +314,7 @@ final class SnowReindeerTeam {
 // the ball is lit from the top-left with a bluish shade at the bottom-right,
 // and a separate speck layer rotates on top so the ball reads as a sphere
 // rather than a flat circle.
-@MainActor private func makeSnowballTexture() -> SKTexture {
+@MainActor func makeSnowballTexture() -> SKTexture {
     let s: CGFloat = 128
     let image = NSImage(size: NSSize(width: s, height: s), flipped: false) { _ in
         guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
@@ -336,7 +336,7 @@ final class SnowReindeerTeam {
     return SKTexture(image: image)
 }
 
-@MainActor private func makeSpeckTexture() -> SKTexture {
+@MainActor func makeSpeckTexture() -> SKTexture {
     let s: CGFloat = 128
     let image = NSImage(size: NSSize(width: s, height: s), flipped: false) { _ in
         guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
@@ -356,7 +356,7 @@ final class SnowReindeerTeam {
 }
 
 /// One upstream-style snowball node: a lit body sprite plus a rotating speck layer.
-@MainActor private func makeSnowballNode(radius r: CGFloat,
+@MainActor func makeSnowballNode(radius r: CGFloat,
                                          bodyTex: SKTexture, speckTex: SKTexture) -> SKNode {
     let node = SKNode()
     let body = SKSpriteNode(texture: bodyTex)
@@ -370,7 +370,7 @@ final class SnowReindeerTeam {
     return node
 }
 
-private func makeSnowmanFace(headRadius r: CGFloat) -> (SKNode, SKNode) {
+func makeSnowmanFace(headRadius r: CGFloat) -> (SKNode, SKNode) {
     let face = SKNode()
     face.zPosition = 0.5
     let coal = NSColor(calibratedWhite: 0.08, alpha: 1)

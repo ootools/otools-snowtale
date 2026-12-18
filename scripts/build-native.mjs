@@ -33,7 +33,8 @@ const header = path.join(root, 'abi', 'otools_native_view.h');
 const sources = [
   'SnowPhysics.swift', 'SnowDockScenes.swift', 'SnowFestiveExtras.swift',
   'SnowBuddyCast.swift', 'SnowSettings.swift', 'SnowSettingsView.swift',
-  'SnowMusic.swift', 'SnowScene.swift', 'Plugin.swift',
+  'SnowMusic.swift', 'SnowWindowOverlay.swift', 'SnowInteractiveBalls.swift',
+  'SnowScene.swift', 'Plugin.swift',
 ].map((name) => {
   const full = path.join(native, name);
   if (!existsSync(full)) throw new Error(`Missing Swift source: ${full}`);

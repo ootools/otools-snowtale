@@ -18,6 +18,8 @@ import SpriteKit
     private var plow: SnowPlowRun?
     private var cannon: SnowCannonBattery?
     private var buddies: SnowBuddyCast?
+    private var windowOverlay: SnowWindowOverlay?
+    private var interactiveBalls: SnowInteractiveBalls?
     private var settingsListener: Int?
     private var lastTime: TimeInterval?
     private var time: CGFloat = 0
@@ -56,6 +58,8 @@ import SpriteKit
             let snowPlow = SnowPlowRun(size: size, pile: pile)
             let battery = SnowCannonBattery(size: size)
             let cast = SnowBuddyCast(size: size)
+            let overlay = SnowWindowOverlay(size: size)
+            let balls = SnowInteractiveBalls(size: size)
             dockScene = dock
             garland = lights
             reindeerTeam = team
@@ -63,6 +67,8 @@ import SpriteKit
             plow = snowPlow
             cannon = battery
             buddies = cast
+            windowOverlay = overlay
+            interactiveBalls = balls
             syncDockGeometry()
             snowPlow.setSweepObserver { [weak men, weak cast] x, y, _ in
                 men?.dodge(near: x, surfaceY: y)
@@ -88,6 +94,8 @@ import SpriteKit
             world.addChild(snowPlow.root)
             world.addChild(battery.root)
             world.addChild(cast.root)
+            world.addChild(overlay.root)
+            world.addChild(balls.root)
         } else {
             let button = SKLabelNode(text: "⚙ 设置")
             button.name = "otools-settings-button"
@@ -128,6 +136,8 @@ import SpriteKit
         dockScene?.resize(size)
         garland?.resize(size)
         reindeerTeam?.resize(size)
+        windowOverlay?.resize(size)
+        interactiveBalls?.resize(size)
         rebuildPile()
         plow?.setPile(pile)
         buddies?.resize(size)
@@ -195,6 +205,12 @@ import SpriteKit
         plow?.update(TimeInterval(dt), time: time)
         cannon?.update(TimeInterval(dt), time: time)
         buddies?.update(TimeInterval(dt), time: time)
+        windowOverlay?.poll(currentTime: currentTime)
+        windowOverlay?.update(time: time)
+        interactiveBalls?.update(dt: TimeInterval(dt)) { [weak self] x in
+            guard let self else { return 0 }
+            return max(pile?.surface(at: x) ?? 0, windowOverlay?.surfaceY(at: x) ?? 0)
+        }
         let gust = 14 * sin(time * 0.11) + 9 * sin(time * 0.37 + 1.3) + 6 * sin(time * 0.9 + 0.4)
         let accumulate = SnowSettings.shared.accumulation
         for flake in flakes {
@@ -209,6 +225,10 @@ import SpriteKit
             if let dock = dockScene, !dock.root.isHidden,
                let dockY = dock.surfaceY(at: point.x), point.y <= dockY {
                 if accumulate { dock.addSnow(at: point.x, amount: flake.radius * 0.16) }
+                landed += 1
+                reset(flake)
+            } else if let windowY = windowOverlay?.surfaceY(at: point.x), point.y <= windowY {
+                if accumulate { windowOverlay?.addSnow(at: point.x, amount: flake.radius * 0.16) }
                 landed += 1
                 reset(flake)
             } else if point.y <= (pile?.surface(at: point.x) ?? 0) {
@@ -232,11 +252,24 @@ import SpriteKit
             _ = SnowRuntime.requestSettings(from: self)
             return
         }
+        // When click-through is disabled the wallpaper receives mouse events;
+        // grab a snowball first, otherwise fall back to scattering snow.
+        if interactiveBalls?.mouseDown(at: point) == true { return }
         // A local scene interaction, not a process-wide event monitor.
         for _ in 0..<12 {
             if flakes.count < 950 { spawn(y: min(size.height, point.y + 70)) }
         }
         if let column = pile?.column(at: point.x) { pile?.add(at: column, amount: 8) }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard !stopped else { return }
+        interactiveBalls?.mouseDragged(at: event.location(in: self))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard !stopped else { return }
+        _ = interactiveBalls?.mouseUp(at: event.location(in: self))
     }
 
     override func rightMouseDown(with event: NSEvent) {
@@ -262,6 +295,12 @@ import SpriteKit
         garland?.root.isHidden = !settings.garlands
         garland?.setPreset(settings.garlandPreset)
         garland?.setTwinkle(settings.garlandTwinkle)
+        windowOverlay?.setEnabled(settings.windowTopSnow || settings.windowGarlands,
+                                  snow: settings.windowTopSnow,
+                                  garlands: settings.windowGarlands)
+        windowOverlay?.setPreset(settings.garlandPreset)
+        windowOverlay?.setTwinkle(settings.garlandTwinkle)
+        interactiveBalls?.setEnabled(settings.interactiveSnowballs)
         reindeerTeam?.setEnabled(settings.flyingSleigh)
         reindeerTeam?.setInterval(settings.reindeerInterval)
         reindeerTeam?.setSanta(settings.santaWithReindeer)
@@ -297,6 +336,8 @@ import SpriteKit
          "plow": plow?.snapshot() ?? [:],
          "cannon": cannon?.snapshot() ?? [:],
          "buddies": buddies?.snapshot() ?? [:],
+         "windowOverlay": windowOverlay?.snapshot() ?? [:],
+         "interactiveBalls": interactiveBalls?.snapshot() ?? [:],
          "settings": SnowSettings.shared.snapshot()]
     }
 
@@ -334,6 +375,8 @@ import SpriteKit
         plow?.remove(); plow = nil
         cannon?.remove(); cannon = nil
         buddies?.remove(); buddies = nil
+        windowOverlay?.remove(); windowOverlay = nil
+        interactiveBalls?.remove(); interactiveBalls = nil
         backdrop?.remove(); backdrop = nil
         world.removeAllActions(); world.removeAllChildren(); world.removeFromParent()
         removeAllChildren()

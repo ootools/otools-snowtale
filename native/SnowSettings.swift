@@ -40,6 +40,9 @@ final class SnowSettings {
     private(set) var snowmen: Bool = true
     private(set) var snowballFight: Bool = true
     private(set) var snowplow: Bool = true
+    private(set) var windowTopSnow: Bool = true
+    private(set) var windowGarlands: Bool = true
+    private(set) var interactiveSnowballs: Bool = true
 
     // Remaining portable SnowTale configuration knobs.
     private(set) var flakeSize: Double = 1
@@ -86,6 +89,9 @@ final class SnowSettings {
             "snowmen": snowmen,
             "snowballFight": snowballFight,
             "snowplow": snowplow,
+            "windowTopSnow": windowTopSnow,
+            "windowGarlands": windowGarlands,
+            "interactiveSnowballs": interactiveSnowballs,
             "flakeSize": flakeSize,
             "driftDepth": driftDepth,
             "buddyCounts": buddyCounts,
@@ -107,6 +113,7 @@ final class SnowSettings {
             "clickThrough", "alwaysOnTop", "follow", "spaceBehavior",
             "dockScene", "buddies", "garlands", "garlandPreset", "flyingSleigh",
             "snowmen", "snowballFight", "snowplow",
+            "windowTopSnow", "windowGarlands", "interactiveSnowballs",
             "flakeSize", "driftDepth", "buddyCounts", "treeEnabled",
             "treePlacement", "plowStyle", "plowSpeed", "garlandTwinkle",
             "reindeerInterval", "santaWithReindeer", "saveBattery",
@@ -131,6 +138,9 @@ final class SnowSettings {
         var snowmen = self.snowmen
         var snowballFight = self.snowballFight
         var snowplow = self.snowplow
+        var windowTopSnow = self.windowTopSnow
+        var windowGarlands = self.windowGarlands
+        var interactiveSnowballs = self.interactiveSnowballs
         var flakeSize = self.flakeSize
         var driftDepth = self.driftDepth
         var buddyCounts = self.buddyCounts
@@ -221,6 +231,18 @@ final class SnowSettings {
             guard let value = SnowSettings.flag(raw) else { return .failure("invalidSnowplow") }
             snowplow = value
         }
+        if let raw = patch["windowTopSnow"] {
+            guard let value = SnowSettings.flag(raw) else { return .failure("invalidWindowTopSnow") }
+            windowTopSnow = value
+        }
+        if let raw = patch["windowGarlands"] {
+            guard let value = SnowSettings.flag(raw) else { return .failure("invalidWindowGarlands") }
+            windowGarlands = value
+        }
+        if let raw = patch["interactiveSnowballs"] {
+            guard let value = SnowSettings.flag(raw) else { return .failure("invalidInteractiveSnowballs") }
+            interactiveSnowballs = value
+        }
         if let raw = patch["flakeSize"] {
             guard let value = SnowSettings.number(raw), value.isFinite,
                   (0.55...1.65).contains(value) else { return .failure("invalidFlakeSize") }
@@ -309,6 +331,9 @@ final class SnowSettings {
         if snowmen != self.snowmen { self.snowmen = snowmen; changed.insert("snowmen") }
         if snowballFight != self.snowballFight { self.snowballFight = snowballFight; changed.insert("snowballFight") }
         if snowplow != self.snowplow { self.snowplow = snowplow; changed.insert("snowplow") }
+        if windowTopSnow != self.windowTopSnow { self.windowTopSnow = windowTopSnow; changed.insert("windowTopSnow") }
+        if windowGarlands != self.windowGarlands { self.windowGarlands = windowGarlands; changed.insert("windowGarlands") }
+        if interactiveSnowballs != self.interactiveSnowballs { self.interactiveSnowballs = interactiveSnowballs; changed.insert("interactiveSnowballs") }
         if flakeSize != self.flakeSize { self.flakeSize = flakeSize; changed.insert("flakeSize") }
         if driftDepth != self.driftDepth { self.driftDepth = driftDepth; changed.insert("driftDepth") }
         if buddyCounts != self.buddyCounts { self.buddyCounts = buddyCounts; changed.insert("buddyCounts") }
@@ -344,6 +369,9 @@ final class SnowSettings {
         snowmen = true
         snowballFight = true
         snowplow = true
+        windowTopSnow = true
+        windowGarlands = true
+        interactiveSnowballs = true
         flakeSize = 1
         driftDepth = 24
         buddyCounts = [1, 1, 1, 1, 1, 1]
