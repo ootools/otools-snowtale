@@ -1,0 +1,60 @@
+# 独立市场上架入口：复用已发布的 Release 资产，不重新构建 macOS 原生库。
+# release-plugin.yml 的 package job 偶发在 macOS runner 队列中被取消，
+# 这个 workflow 只做凭证校验与市场提交，便于补发/重发任意已发布版本。
+name: publish-market
+
+run-name: "SnowTale 市场上架 · ${{ inputs.version }} · ${{ inputs.dry_run && '预检' || '发布' }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "已发布版本号，例如 0.2.1"
+        required: true
+      dry_run:
+        description: "仅预检凭证与元数据，不提交市场"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: snowtale-market-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: plugin-otools-snowtale-v${{ inputs.version }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: 预检市场凭证与元数据
+        env:
+          AUTH_MODE: pat
+          XYCLOUD_PAT: ${{ secrets.XYCLOUD_PAT }}
+          OTOOLS_MARKET_API: ${{ vars.OTOOLS_MARKET_API || 'https://otools-api.lingyun.net/api/v1/otools/plugin/publish' }}
+          PLUGIN_MANIFEST: plugin.json
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_TAG: plugin-otools-snowtale-v${{ inputs.version }}
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: node scripts/publish-market.mjs preflight
+
+      - name: 提交插件市场
+        if: ${{ !inputs.dry_run }}
+        env:
+          AUTH_MODE: pat
+          XYCLOUD_PAT: ${{ secrets.XYCLOUD_PAT }}
+          OTOOLS_MARKET_API: ${{ vars.OTOOLS_MARKET_API || 'https://otools-api.lingyun.net/api/v1/otools/plugin/publish' }}
+          PLUGIN_MANIFEST: plugin.json
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_TAG: plugin-otools-snowtale-v${{ inputs.version }}
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: node scripts/publish-market.mjs
