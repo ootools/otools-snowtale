@@ -24,14 +24,13 @@ private enum DockGeometry {
         // Public-API estimate from Dock preferences: no accessibility access,
         // and follows the visibleFrame reserved strip at the screen bottom.
         if reserved > 20 {
+            // Upstream's public-API fallback uses the outer glass rect only for
+            // hit-testing; the snow pile itself spans exactly the estimated
+            // icon strip, with no second inset on the right edge.
             let width = estimatedWidth(screenWidth: size.width)
-            let glass = CGRect(
-                x: (size.width - width) / 2 - 8,
-                y: 5,
-                width: width + 16,
-                height: max(12, reserved - 9)
-            )
-            return snowRect(from: glass, size: size)
+            let x = (size.width - width) / 2
+            return CGRect(x: x, y: 5, width: width,
+                          height: max(12, reserved - 9))
         }
         let width = min(420, max(220, size.width * 0.32))
         let glass = CGRect(x: (size.width - width) / 2 - 8, y: 5,
@@ -242,7 +241,7 @@ final class SnowDockScene {
         guard let pile,
               x >= pileHolder.position.x,
               x <= pileHolder.position.x + pile.width else { return nil }
-        return dockRect.maxY + pile.surface(at: x - pileHolder.position.x)
+        return pileHolder.position.y + pile.surface(at: x - pileHolder.position.x)
     }
 
     /// Adds snowfall to a Dock column, returning false when x is outside the
@@ -264,7 +263,9 @@ final class SnowDockScene {
         root.addChild(pileHolder)
 
         dockRect = DockGeometry.sceneRect(for: size)
-        let top = min(max(0, dockRect.maxY), size.height)
+        // Upstream: Cfg.dockTopOffset = -1, so the snow rests one point inside
+        // the Dock top edge instead of floating above it.
+        let top = max(0, min(max(0, dockRect.maxY - 1), size.height))
         let width = min(max(80, dockRect.width), size.width)
         let left = min(max(0, dockRect.minX), max(0, size.width - width))
 
@@ -272,24 +273,11 @@ final class SnowDockScene {
         pile = SnowPile(width: width,
                         maxHeight: CGFloat(driftDepth) * 0.85,
                         parent: pileHolder)
-        if let pile {
-            // Keep the seeded drifts: the old 1pt/0.3 relaxation flattened the
-            // bank within seconds, leaving a ruler-straight white strip. The
-            // shoulder taper avoids an abrupt vertical edge at the Dock ends.
-            pile.setRelaxation(threshold: 5.0, rate: 0.06)
-            for column in pile.heights.indices {
-                let x = CGFloat(column) * SnowPile.columnWidth
-                let u = x / max(1, width)
-                let drift = 7.0 * sin(u * 2 * .pi * 0.8 + 0.7)
-                    + 4.0 * sin(u * 2 * .pi * 1.9 + 2.1)
-                    + 2.0 * sin(u * 2 * .pi * 4.1 + 0.4)
-                let shoulder = min(1, min(x, width - x) / 52)
-                let amount = max(0, (CGFloat(driftDepth) * 0.50 + drift) * shoulder)
-                pile.heights[column] = min(pile.caps[column], amount)
-            }
-            pile.dirty = true
-            pile.redraw()
-        }
+        // Upstream starts with an empty height map. The rounded `caps` taper
+        // and natural accumulation produce the end shape; an artificial sine
+        // seed plus a 52pt shoulder made the right end look cut away.
+        pile?.dirty = true
+        pile?.redraw()
 
         // Upstream tree placement: 0 Dock only, 1 screen bottom only, 2 both.
         if treeEnabled, treePlacement == 0 || treePlacement == 2 {

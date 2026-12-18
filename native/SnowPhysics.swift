@@ -199,11 +199,18 @@ let snowLayers: [SnowLayer] = [
         }
         let path = CGMutablePath()
         let top = CGMutablePath()
+        var topStarted = false
         path.move(to: .zero)
         for i in heights.indices {
             let point = CGPoint(x: (CGFloat(i) + 0.5) * Self.columnWidth, y: heights[i])
             path.addLine(to: point)
-            if i == 0 { top.move(to: point) } else { top.addLine(to: point) }
+            // Upstream only lights the rim where real snow exists; a full-width
+            // line made bare Dock shoulders read as a flat white strip.
+            if heights[i] > 0.6 {
+                if topStarted { top.addLine(to: point) } else { top.move(to: point); topStarted = true }
+            } else {
+                topStarted = false
+            }
         }
         path.addLine(to: CGPoint(x: width, y: 0))
         path.closeSubpath()

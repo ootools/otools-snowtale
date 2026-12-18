@@ -312,7 +312,9 @@ import SpriteKit
             // the Dock bank is seeded once and then only ever plowed away.
             if let dock = dockScene, !dock.root.isHidden,
                let dockY = dock.surfaceY(at: point.x), point.y <= dockY {
-                if accumulate { dock.addSnow(at: point.x, amount: flake.radius * 0.16) }
+                // Upstream Cfg.dockGain = 3.0: Dock snow must build visibly
+                // from the empty height map instead of a hairline.
+                if accumulate { dock.addSnow(at: point.x, amount: flake.radius * 0.16 * 3.0) }
                 landed += 1
                 reset(flake)
                 continue
