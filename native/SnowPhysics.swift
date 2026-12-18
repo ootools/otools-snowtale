@@ -83,10 +83,12 @@ let snowLayers: [SnowLayer] = [
     let shade = SKShapeNode()
     let rim = SKShapeNode()
     var dirty = true
+    private let wallpaperGround: Bool
 
-    init(width: CGFloat, maxHeight: CGFloat, parent: SKNode) {
+    init(width: CGFloat, maxHeight: CGFloat, parent: SKNode, groundWallpaper: Bool = false) {
         self.width = width
         self.maxHeight = maxHeight
+        self.wallpaperGround = groundWallpaper
         // Bound allocations even when a malformed host sends an extreme size.
         let count = max(1, min(16_384, Int(ceil(width / Self.columnWidth))))
         heights = Array(repeating: 0, count: count)
@@ -94,20 +96,26 @@ let snowLayers: [SnowLayer] = [
             let edge = min(CGFloat(i) + 0.5, CGFloat(count - i) - 0.5) * Self.columnWidth
             return maxHeight * min(1, edge / (maxHeight * 2.2)).squareRoot()
         }
-        body.fillColor = NSColor(calibratedRed: 1, green: 0.985, blue: 0.955, alpha: 0.97)
+        // A full-width ground bank reads as a hard white bar through the
+        // wallpaper overlay. Keep it as a soft, irregular drift instead of
+        // muting the Dock/window caps that share this height map.
+        body.fillColor = NSColor(calibratedRed: 1, green: 0.985, blue: 0.955,
+                                 alpha: wallpaperGround ? 0.42 : 0.97)
         body.strokeColor = .clear
         body.lineWidth = 0
-        body.zPosition = 5
-        shade.fillColor = NSColor(calibratedRed: 0.52, green: 0.62, blue: 0.86, alpha: 0.9)
+        body.zPosition = wallpaperGround ? 3 : 5
+        shade.fillColor = NSColor(calibratedRed: 0.52, green: 0.62, blue: 0.86,
+                                  alpha: wallpaperGround ? 0.20 : 0.9)
         shade.strokeColor = .clear
         shade.lineWidth = 0
-        shade.zPosition = 4
+        shade.zPosition = wallpaperGround ? 2 : 4
         shade.position.y = -1.5
         rim.fillColor = .clear
-        rim.strokeColor = NSColor(calibratedRed: 1, green: 0.86, blue: 0.52, alpha: 0.72)
+        rim.strokeColor = NSColor(calibratedRed: 1, green: 0.86, blue: 0.52,
+                                  alpha: wallpaperGround ? 0.24 : 0.72)
         rim.blendMode = .add
-        rim.lineWidth = 2.2
-        rim.zPosition = 5.1
+        rim.lineWidth = wallpaperGround ? 1.0 : 2.2
+        rim.zPosition = wallpaperGround ? 3.1 : 5.1
         rim.position.y = 0.6
         parent.addChild(shade)
         parent.addChild(body)
@@ -147,14 +155,30 @@ let snowLayers: [SnowLayer] = [
         dirty = true
     }
 
+    /// Gives the full-width wallpaper ground a low, uneven drift instead of a
+    /// ruler-straight bar. Dock caps keep their own seeded profile.
+    func seedWallpaperDrift() {
+        guard wallpaperGround else { return }
+        for i in heights.indices {
+            let x = (CGFloat(i) + 0.5) * Self.columnWidth
+            let drift = 1.5 * sin(x * 0.011)
+                + 0.9 * sin(x * 0.029 + 1.7)
+                + 0.5 * sin(x * 0.061 + 0.4)
+            heights[i] = min(caps[i], max(0, drift + 1.2))
+        }
+        dirty = true
+    }
+
     func redraw() {
         guard dirty else { return }
         dirty = false
         if heights.count > 1 {
+            let threshold: CGFloat = wallpaperGround ? 3.5 : 1
+            let rate: CGFloat = wallpaperGround ? 0.12 : 0.3
             for i in 0..<(heights.count - 1) {
                 let difference = heights[i] - heights[i + 1]
-                if abs(difference) > 1 {
-                    let mass = (abs(difference) - 1) * 0.3 * (difference > 0 ? 1 : -1)
+                if abs(difference) > threshold {
+                    let mass = (abs(difference) - threshold) * rate * (difference > 0 ? 1 : -1)
                     heights[i] = max(0, min(caps[i], heights[i] - mass))
                     heights[i + 1] = max(0, min(caps[i + 1], heights[i + 1] + mass))
                     if abs(mass) > 0.02 { dirty = true }

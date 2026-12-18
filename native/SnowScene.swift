@@ -202,8 +202,13 @@ import SpriteKit
         let depth = CGFloat(appliedDriftDepth)
         let next = SnowPile(width: max(1, size.width),
                             maxHeight: wallpaperMode ? depth * 0.54 : depth,
-                            parent: world)
-        if let old { next.copySnow(from: old) }
+                            parent: world,
+                            groundWallpaper: wallpaperMode)
+        if let old {
+            next.copySnow(from: old)
+        } else if wallpaperMode {
+            next.seedWallpaperDrift()
+        }
         pile = next
     }
 
@@ -229,6 +234,7 @@ import SpriteKit
         flake.node.zRotation = crystal ? CGFloat.random(in: 0...1.05) : 0
         flake.node.position = CGPoint(x: CGFloat.random(in: 0...max(1, size.width)),
                                       y: y ?? size.height + CGFloat.random(in: 2...30))
+        flake.node.isHidden = false
     }
 
     private func spawn(y: CGFloat? = nil) {
@@ -263,6 +269,7 @@ import SpriteKit
         let accumulate = SnowSettings.shared.accumulation
         for flake in flakes {
             var point = flake.node.position
+            let previousY = point.y
             let sway = sin(time * flake.frequency + flake.phase) * flake.sway
             point.x += ((windBias * 150 + gust) * flake.wind + sway) * dt
             point.y -= flake.speed * dt
@@ -275,19 +282,28 @@ import SpriteKit
                 if accumulate { dock.addSnow(at: point.x, amount: flake.radius * 0.16) }
                 landed += 1
                 reset(flake)
-            } else if let windowY = windowOverlay?.surfaceY(at: point.x), point.y <= windowY {
+                continue
+            }
+            // A window cap is a thin landing strip crossed once, not a sink.
+            // Resetting here used to recycle every flake to the top as soon as
+            // a window list arrived, which visually froze the snowfall along
+            // the window/menu-bar edge. Keep the flake falling and hide it
+            // only while it is behind a tracked window body.
+            if let windowY = windowOverlay?.surfaceY(at: point.x),
+               previousY > windowY, point.y <= windowY {
                 if accumulate { windowOverlay?.addSnow(at: point.x, amount: flake.radius * 0.16) }
                 landed += 1
-                reset(flake)
-            } else if point.y <= (pile?.surface(at: point.x) ?? 0) {
+            }
+            flake.node.isHidden = wallpaperMode && (windowOverlay?.contains(point) ?? false)
+            if point.y <= (pile?.surface(at: point.x) ?? 0) {
                 if accumulate, let column = pile?.column(at: point.x) {
                     pile?.add(at: column, amount: flake.radius * 0.16)
                     landed += 1
                 }
                 reset(flake)
-            } else {
-                flake.node.position = point
+                continue
             }
+            flake.node.position = point
         }
         pile?.redraw()
     }

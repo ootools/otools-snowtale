@@ -26,6 +26,7 @@ final class SnowWindowOverlay {
         private var bulbs: [SKSpriteNode] = []
         private var phases: [CGFloat] = []
         let minX: CGFloat
+        let bottomY: CGFloat
         let topY: CGFloat
         let width: CGFloat
         var heights: [CGFloat]
@@ -35,6 +36,7 @@ final class SnowWindowOverlay {
         init(id: UInt64, rect: CGRect, preset: Int) {
             self.id = id
             minX = rect.minX
+            bottomY = rect.minY
             topY = rect.maxY
             width = rect.width
             let count = max(4, min(320, Int(ceil(width / 12))))
@@ -258,6 +260,12 @@ final class SnowWindowOverlay {
             guard local.width >= 120, local.height >= 80,
                   local.maxX > 0, local.minX < sceneSize.width,
                   local.maxY > 0, local.minY < sceneSize.height else { continue }
+            // A nearly full-screen window is not a Desk accessory edge: tracking
+            // it would make one cap swallow every flake and visually freeze the
+            // snowfall at the top edge. Keep only ordinary on-screen windows.
+            let coversScreen = local.width >= sceneSize.width * 0.96
+                && local.height >= sceneSize.height * 0.96
+            if coversScreen { continue }
             seen.insert(id)
             tracked.append(SnowTrackedWindow(id: id, rect: local,
                                              owner: item["owner"] as? String ?? "",
@@ -299,6 +307,20 @@ final class SnowWindowOverlay {
             handled = cap.add(at: x, amount: amount) || handled
         }
         return handled
+    }
+
+    /// The overlay is drawn above ordinary windows, so flakes inside a tracked
+    /// window body must be concealed to preserve the upstream "behind windows"
+    /// look. Only the cap along the top edge remains visible.
+    func contains(_ point: CGPoint) -> Bool {
+        guard !root.isHidden else { return false }
+        for cap in caps.values {
+            if point.x >= cap.minX, point.x <= cap.minX + cap.width,
+               point.y <= cap.topY, point.y >= cap.bottomY {
+                return true
+            }
+        }
+        return false
     }
 
     func update(time: CGFloat) {
