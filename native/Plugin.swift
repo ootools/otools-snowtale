@@ -138,6 +138,9 @@ final class SnowStatusController: NSObject {
     static var hostCallRequests: UInt64 = 0
     static var hostCallResults: UInt64 = 0
     static var lastHostCallResult: [String: Any] = [:]
+    /// Host-provided Dock geometry (logical pixels, top-left origin), refreshed
+    /// via the `dock.rect` host call. Nil until the host answers or on old hosts.
+    static var hostDockRect: CGRect?
 
     static func create(id: String, options: [String: Any]) -> UInt {
         guard id == "snow-scene" || id == "snow-settings", views.count < 8 else { return 0 }
@@ -535,6 +538,7 @@ private func dispatch(_ request: [String: Any]) -> [String: Any] {
         // while this image stays resident. Stop only this image's background
         // work; never touch another generation's state.
         PendingHostCalls.shared.clear()
+        main { SnowRuntime.hostDockRect = nil }
         let state = main { () -> [String: Any] in
             guard SnowRuntime.views.isEmpty else {
                 return ["stopped": false, "live": SnowRuntime.views.count,

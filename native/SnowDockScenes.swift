@@ -3,52 +3,25 @@
 // and SnowScene+Festive.swift at 55524ebb; MIT, see ../LICENSE. Unlike the
 // upstream implementation this file never reads global mouse state, requests
 // accessibility permissions, tracks arbitrary third-party windows or plays
-// audio. Dock geometry is best-effort: CoreDock live geometry when available,
-// otherwise a centered estimate.
+// audio. Dock geometry comes from the host's unified `dock.rect` capability;
+// a public-API estimate is kept as a fallback, with no CoreDock private symbols.
 import AppKit
-import Darwin
 import SpriteKit
 
 private enum DockGeometry {
-    private typealias GetRect = @convention(c) (UnsafeMutablePointer<CGRect>) -> Void
-    private typealias GetOrientation = @convention(c) (UnsafeMutablePointer<Int32>, UnsafeMutablePointer<Int32>) -> Void
-
+    @MainActor
     static func sceneRect(for size: CGSize) -> CGRect {
+        // Preferred: host-provided Dock geometry (logical pixels, top-left origin),
+        // cached on SnowRuntime by a `dock.rect` host call. Convert to SpriteKit
+        // bottom-left scene coordinates.
+        if let host = SnowRuntime.hostDockRect, host.width > 20, host.height > 6 {
+            let glass = CGRect(x: host.minX, y: size.height - host.maxY,
+                               width: host.width, height: host.height)
+            return snowRect(from: glass, size: size)
+        }
         let screen = NSScreen.screens.first
         let reserved = (screen?.visibleFrame.minY ?? 0) - (screen?.frame.minY ?? 0)
-        let handle = UnsafeMutableRawPointer(bitPattern: -2)
-        if let handle,
-           let rawRect = dlsym(handle, "CoreDockGetRect"),
-           let rawOrientation = dlsym(handle, "CoreDockGetOrientationAndPinning") {
-            let getRect = unsafeBitCast(rawRect, to: GetRect.self)
-            let getOrientation = unsafeBitCast(rawOrientation, to: GetOrientation.self)
-            var rect = CGRect.zero
-            var orientation: Int32 = 0
-            var pinning: Int32 = 0
-            getRect(&rect)
-            getOrientation(&orientation, &pinning)
-            // Orientation 2 is the bottom Dock. CoreDock returns top-left
-            // global coordinates; SpriteKit uses bottom-left scene coordinates.
-            if orientation == 2, rect.width > rect.height, rect.width > 60, rect.height > 16 {
-                let rawBottom = size.height - rect.maxY
-                let rawTop = size.height - rect.minY
-                if rawBottom < 40, rawTop > 12 {
-                    let glassBottom = max(5, rawBottom + 5)
-                    var glassTop = rawTop - 4
-                    if reserved > 10, reserved <= rawTop + 2 { glassTop = reserved - 4 }
-                    if glassTop > glassBottom + 12 {
-                        let glass = CGRect(
-                            x: rect.minX - (screen?.frame.minX ?? 0),
-                            y: glassBottom,
-                            width: rect.width,
-                            height: glassTop - glassBottom
-                        )
-                        return snowRect(from: glass, size: size)
-                    }
-                }
-            }
-        }
-        // Upstream-style estimate from Dock preferences: no accessibility access,
+        // Public-API estimate from Dock preferences: no accessibility access,
         // and follows the visibleFrame reserved strip at the screen bottom.
         if reserved > 20 {
             let width = estimatedWidth(screenWidth: size.width)

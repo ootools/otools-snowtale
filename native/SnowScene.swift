@@ -50,6 +50,10 @@ import SpriteKit
         crystalTexture = makeSnowTexture(crystal: true)
         rebuildPile()
         if wallpaperMode {
+            // Ask the host for unified Dock geometry; its callback refreshes the
+            // dock-relative actors once the answer arrives. Old hosts simply never
+            // answer and the public-API estimate in DockGeometry stays in effect.
+            requestDockGeometryFromHost()
             // The desktop overlay is click-through; settings live in the menu
             // bar status item. Dock/sleigh visuals replace the small-window UI.
             let dock = SnowDockScene(size: size)
@@ -116,6 +120,27 @@ import SpriteKit
 
     private func positionSettingsButton() {
         settingsButton?.position = CGPoint(x: max(28.0, size.width - 32.0), y: max(14.0, size.height - 18.0))
+    }
+
+    /// Requests the host's unified Dock geometry (logical, top-left origin).
+    /// The result is cached in SnowRuntime and consumed by DockGeometry.sceneRect.
+    private func requestDockGeometryFromHost() {
+        _ = SnowRuntime.requestHostData(action: "dock.rect", payload: [:]) { [weak self] result in
+            guard let self else { return }
+            guard result["ok"] as? Bool == true,
+                  let data = result["data"] as? [String: Any],
+                  data["available"] as? Bool == true,
+                  let x = (data["x"] as? NSNumber)?.doubleValue,
+                  let y = (data["y"] as? NSNumber)?.doubleValue,
+                  let width = (data["width"] as? NSNumber)?.doubleValue,
+                  let height = (data["height"] as? NSNumber)?.doubleValue,
+                  width > 20, height > 6 else { return }
+            // Host rect is logical top-left; scene size is also logical. Cache it
+            // and rebuild dock-relative actors so snow piles align to the real Dock.
+            SnowRuntime.hostDockRect = CGRect(x: x, y: y, width: width, height: height)
+            self.dockScene?.resize(self.size)
+            self.syncDockGeometry()
+        }
     }
 
     /// Rebinds every Dock-relative actor after a resize, tree/pile rebuild or
