@@ -15,7 +15,7 @@ use windows_sys::Win32::Media::Multimedia::mciSendStringW;
 use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY};
 use windows_sys::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS};
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, BITMAPINFO,
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, BITMAPINFO,
     BITMAPINFOHEADER, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC,
 };
 use windows_sys::Win32::UI::Shell::{
@@ -392,6 +392,7 @@ fn create_dib(width: u32, height: u32) -> Result<(usize, usize, usize), String> 
             DeleteDC(hdc);
             return Err("nativeViewDibFailed".into());
         }
+        SelectObject(hdc, dib);
         Ok((hdc as usize, dib as usize, bits as usize))
     }
 }
@@ -653,7 +654,16 @@ fn play_impact() {
         PlaySoundW(wav.as_ptr() as *const u16, std::ptr::null_mut(), SND_MEMORY | SND_ASYNC);
     }
 }
+fn debug_line(message: &str) {
+    if let Ok(path) = std::env::var("SNOWTALE_DEBUG_LOG") {
+        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            use std::io::Write;
+            let _ = writeln!(file, "{}", message);
+        }
+    }
+}
 fn render(state: &mut ViewState) {
+    debug_line("render called");
     if state.bits == 0 || state.width == 0 || state.height == 0 {
         return;
     }
@@ -832,7 +842,7 @@ fn render(state: &mut ViewState) {
             SourceConstantAlpha: 255,
             AlphaFormat: 1,   // AC_SRC_ALPHA
         };
-        UpdateLayeredWindow(
+        let ulw = UpdateLayeredWindow(
             state.hwnd as HWND,
             std::ptr::null_mut(),
             std::ptr::null(),
@@ -843,6 +853,7 @@ fn render(state: &mut ViewState) {
             &blend,
             ULW_ALPHA,
         );
+        debug_line(&format!("ULW result={ulw}"));
     }
 }
 
@@ -897,6 +908,7 @@ unsafe extern "C" fn create_view(
         (seed_flakes(count, width, height), vec![0.0; width as usize], vec![0.0; width as usize])
     };
     let handle = hwnd as ViewHandle;
+    debug_line(&format!("create_view handle={handle} {width}x{height}"));
     let state = ViewState {
         hwnd: handle,
         width,
