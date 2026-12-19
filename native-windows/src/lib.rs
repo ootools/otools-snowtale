@@ -61,7 +61,7 @@ pub extern "C" fn otools_plugin_invoke(input: *const u8, len: usize, out_len: *m
         };
         let method = request.get("method").and_then(Value::as_str).unwrap_or("");
         let value = match method {
-            "ping" => json!({"ok": true, "data": "pong"}),
+            "ping" | "__otools_shutdown__" | "__otools_probe__" => json!({"ok": true, "data": "pong"}),
             "stats" => json!({"ok": true, "data": {}}),
             "settings" => json!({"ok": true, "data": {"enabled": true}}),
             "configure" | "setLocalPaths" | "trigger" | "resetSettings" | "musicAction" | "openSettings" => {
@@ -904,7 +904,7 @@ unsafe extern "C" fn create_view(
         return 0;
     };
     let (flakes, bank, dock_bank) = {
-        let count = (width as usize * height as usize / 9000).clamp(120, 700);
+        let count = (width as usize * height as usize / 24000).clamp(120, 320);
         (seed_flakes(count, width, height), vec![0.0; width as usize], vec![0.0; width as usize])
     };
     let handle = hwnd as ViewHandle;
@@ -943,9 +943,8 @@ unsafe extern "C" fn create_view(
     if let Ok(mut map) = views().lock() {
         map.insert(handle, state);
     }
-    play_track(0);
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, handle as isize);
-    SetTimer(hwnd, 1, 16, None);
+    SetTimer(hwnd, 1, 50, None);
     ShowWindow(hwnd, SW_SHOW);
 
     let mut icon: NOTIFYICONDATAW = std::mem::zeroed();
@@ -968,7 +967,6 @@ unsafe extern "C" fn create_view(
 }
 
 unsafe extern "C" fn destroy_view(handle: ViewHandle) {
-    stop_music();
     let state = views().lock().ok().and_then(|mut map| map.remove(&handle));
     if let Some(state) = state {
         if state.tray {
@@ -1011,7 +1009,7 @@ unsafe extern "C" fn layout_view(handle: ViewHandle, width: u32, height: u32, sc
     state.bits = bits;
     state.bank = vec![0.0; width as usize];
     state.dock_bank = vec![0.0; width as usize];
-    state.flakes = seed_flakes((width as usize * height as usize / 9000).clamp(120, 700), width, height);
+    state.flakes = seed_flakes((width as usize * height as usize / 24000).clamp(120, 320), width, height);
     state.gifts.clear();
     state.balls.clear();
 }
