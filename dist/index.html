@@ -538,5 +538,35 @@
       await refresh();
     })();
   </script>
-</body>
+
+<script>
+// OS-aware wording: the Swift provider uses macOS Dock/Spaces; the Windows
+// provider maps those concepts to the taskbar and virtual desktops.
+/* SNOWTALE_OS_LABELS */
+(function () {
+  if (!/Windows/i.test(navigator.userAgent)) return;
+  const labels = [
+    ['Dock 积雪', '任务栏积雪'],
+    ['仅 Dock', '仅任务栏'],
+    ['Dock + 底部', '任务栏 + 底部'],
+    ['Space 行为', '虚拟桌面'],
+    ['仅桌面', '仅当前桌面'],
+    ['所有 Space', '所有桌面'],
+    ['跟随 Dock', '跟随任务栏'],
+  ];
+  function walk(node) {
+    if (node.nodeType === 3) {
+      for (const [from, to] of labels) {
+        if (node.nodeValue.trim() === from) {
+          node.nodeValue = node.nodeValue.replace(from, to);
+          break;
+        }
+      }
+      return;
+    }
+    Array.from(node.childNodes || []).forEach(walk);
+  }
+  walk(document.body);
+})();
+</script></body>
 </html>
