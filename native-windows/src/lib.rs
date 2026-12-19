@@ -24,7 +24,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyWindow,
     KillTimer, PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
     ShowWindow, TrackPopupMenu, UpdateLayeredWindow, WNDCLASSEXW, GWLP_USERDATA,
-    MF_STRING, SW_SHOW, TPM_RIGHTBUTTON, ULW_ALPHA, WS_CHILD, WS_VISIBLE, WS_OVERLAPPEDWINDOW,
+    MF_STRING, SW_SHOW, TPM_RIGHTBUTTON, ULW_ALPHA,
     WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WM_USER, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WS_POPUP,
 };
@@ -77,9 +77,6 @@ fn post_host_call(handle: ViewHandle, action: &str, payload: Value) -> u64 {
     unsafe { callback(handle, bytes.as_ptr(), bytes.len()) }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum ViewKind { Scene, Settings }
-
 #[derive(Clone, Copy)]
 struct Gift {
     x: f32,
@@ -101,7 +98,6 @@ struct Flake {
 }
 
 struct ViewState {
-    kind: ViewKind,
     hwnd: usize,
     width: u32,
     height: u32,
@@ -487,7 +483,7 @@ fn render(state: &mut ViewState) {
     let dt = now.duration_since(state.last_tick).as_secs_f32().min(0.05);
     state.last_tick = now;
     state.time += dt;
-    if state.kind == ViewKind::Scene && state.window_request == 0 && state.time - state.window_asked > 2.0 {
+    if state.window_request == 0 && state.time - state.window_asked > 2.0 {
         state.window_asked = state.time;
         state.window_request = post_host_call(state.hwnd as ViewHandle, "window.list", json!({}));
     }
@@ -625,8 +621,7 @@ unsafe extern "C" fn create_view(
     }
     let id = std::slice::from_raw_parts(view_id, view_id_len);
     let view_name = std::str::from_utf8(id).unwrap_or("");
-    let is_settings = view_name == "snow-settings";
-    if !is_settings && view_name != "snow-scene" {
+    if view_name != "snow-scene" {
         return 0;
     }
     let opts: Value = if options.is_null() || options_len == 0 {
@@ -639,65 +634,7 @@ unsafe extern "C" fn create_view(
     if register_class().is_err() {
         return 0;
     }
-    let name = utf16(if is_settings { "SnowTale · 设置" } else { "OTools SnowTale" });
-    if is_settings {
-        let hwnd = CreateWindowExW(
-            0,
-            utf16("OToolsSnowTaleWin").as_ptr(),
-            name.as_ptr(),
-            WS_OVERLAPPEDWINDOW,
-            120,
-            120,
-            width as i32,
-            height as i32,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null(),
-        );
-        if hwnd.is_null() {
-            return 0;
-        }
-        let class_button = utf16("BUTTON");
-        let class_static = utf16("STATIC");
-        CreateWindowExW(0, class_static.as_ptr(), utf16("SnowTale 桌面飘雪").as_ptr(), WS_CHILD | WS_VISIBLE, 14, 16, 260, 26, hwnd, 10 as isize as HWND, std::ptr::null_mut(), std::ptr::null());
-        CreateWindowExW(0, class_button.as_ptr(), utf16("音乐 开/关").as_ptr(), WS_CHILD | WS_VISIBLE, 14, 60, 170, 34, hwnd, TRAY_MUSIC as isize as HWND, std::ptr::null_mut(), std::ptr::null());
-        CreateWindowExW(0, class_button.as_ptr(), utf16("关闭飘雪").as_ptr(), WS_CHILD | WS_VISIBLE, 14, 106, 170, 34, hwnd, TRAY_CLOSE as isize as HWND, std::ptr::null_mut(), std::ptr::null());
-        CreateWindowExW(0, class_static.as_ptr(), utf16("托盘图标可切换音乐 / 关闭飘雪").as_ptr(), WS_CHILD | WS_VISIBLE, 14, 158, 300, 22, hwnd, 11 as isize as HWND, std::ptr::null_mut(), std::ptr::null());
-        let handle = hwnd as ViewHandle;
-        let state = ViewState {
-            kind: ViewKind::Settings,
-            hwnd: handle,
-            width,
-            height,
-            scale: 1.0,
-            hdc: 0,
-            dib: 0,
-            bits: 0,
-            flakes: Vec::new(),
-            bank: Vec::new(),
-            dock_bank: Vec::new(),
-            dock: None,
-            dock_request: 0,
-            dock_asked: true,
-            window_request: 0,
-            window_asked: 0.0,
-            tracked: Vec::new(),
-            time: 0.0,
-            sleigh_x: 0.0,
-            gifts: Vec::new(),
-            gift_timer: 0.0,
-            music_on: true,
-            music_index: 0,
-            tray: false,
-            last_tick: Instant::now(),
-        };
-        if let Ok(mut map) = views().lock() {
-            map.insert(handle, state);
-        }
-        ShowWindow(hwnd, SW_SHOW);
-        return handle;
-    }
+    let name = utf16("OTools SnowTale");
     let hwnd = CreateWindowExW(
         WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
         utf16("OToolsSnowTaleWin").as_ptr(),
@@ -725,7 +662,6 @@ unsafe extern "C" fn create_view(
     };
     let handle = hwnd as ViewHandle;
     let state = ViewState {
-        kind: ViewKind::Scene,
         hwnd: handle,
         width,
         height,
@@ -803,9 +739,6 @@ unsafe extern "C" fn destroy_view(handle: ViewHandle) {
 unsafe extern "C" fn layout_view(handle: ViewHandle, width: u32, height: u32, scale: f64) {
     let Ok(mut map) = views().lock() else { return };
     let Some(state) = map.get_mut(&handle) else { return };
-    if state.kind == ViewKind::Settings {
-        return;
-    }
     if width == 0 || height == 0 || (width == state.width && height == state.height) {
         state.scale = scale;
         return;
