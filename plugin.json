@@ -42,6 +42,7 @@
       "LICENSE",
       "upstream.json",
       "lib/macOS.dylib",
+      "lib/Windows.dll",
       "assets/music/Dance Of The Sugar Plum Fairies.mp3",
       "assets/music/Deck the Halls B.mp3",
       "assets/music/Jingle Bells.mp3",
