@@ -12,6 +12,7 @@ use std::time::Instant;
 
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, POINT, SIZE, WPARAM};
 use windows_sys::Win32::Media::Multimedia::mciSendStringW;
+use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY};
 use windows_sys::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS};
 use windows_sys::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, BITMAPINFO,
@@ -24,8 +25,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyWindow,
     KillTimer, PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
     ShowWindow, TrackPopupMenu, UpdateLayeredWindow, WNDCLASSEXW, GWLP_USERDATA,
-    MF_STRING, SW_SHOW, TPM_RIGHTBUTTON, ULW_ALPHA,
-    WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WM_USER, WS_EX_LAYERED,
+    MF_STRING, SW_SHOW, TPM_RIGHTBUTTON, ULW_ALPHA, GetWindowLongPtrW, GetCursorPos, GWL_EXSTYLE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_RBUTTONUP, WM_TIMER, WM_USER, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
@@ -86,6 +87,16 @@ struct Gift {
 }
 
 #[derive(Clone, Copy)]
+struct Ball {
+    x: f32,
+    y: f32,
+    vx: f32,
+    vy: f32,
+    radius: f32,
+    dragging: bool,
+}
+
+#[derive(Clone, Copy)]
 struct TrackedWindow { rect: [f32; 4] }
 
 #[derive(Clone, Copy)]
@@ -120,6 +131,11 @@ struct ViewState {
     window_request: u64,
     window_asked: f32,
     tracked: Vec<TrackedWindow>,
+    balls: Vec<Ball>,
+    drag: Option<usize>,
+    interactive: bool,
+    last_mouse: Option<(f32, f32)>,
+    last_impact: Instant,
     tray: bool,
     last_tick: Instant,
 }
@@ -134,6 +150,7 @@ const TRAY_MESSAGE: u32 = WM_USER + 7;
 const TRAY_SETTINGS: u16 = 1;
 const TRAY_CLOSE: u16 = 2;
 const TRAY_MUSIC: u16 = 3;
+const TRAY_INTERACTIVE: u16 = 4;
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> isize {
     match msg {
@@ -164,11 +181,68 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             DestroyWindow(hwnd);
             0
         }
-        TRAY_MESSAGE if lparam as u32 == WM_RBUTTONUP || lparam as u32 == WM_LBUTTONUP => {
+        WM_LBUTTONDOWN => {
+            let x = (lparam as u32 & 0xffff) as i16 as f32;
+            let y = ((lparam as u32 >> 16) & 0xffff) as i16 as f32;
+            if let Ok(mut map) = views().lock() {
+                if let Some(state) = map.get_mut(&(hwnd as ViewHandle)) {
+                    if state.interactive {
+                        let found = state.balls.iter().position(|ball| {
+                            (ball.x - x).abs() < ball.radius + 10.0 && (ball.y - y).abs() < ball.radius + 10.0
+                        });
+                        let index = match found {
+                            Some(index) => index,
+                            None => {
+                                state.balls.push(Ball { x, y, vx: 0.0, vy: 0.0, radius: 5.0, dragging: false });
+                                state.balls.len() - 1
+                            }
+                        };
+                        if let Some(ball) = state.balls.get_mut(index) {
+                            ball.dragging = true;
+                        }
+                        state.drag = Some(index);
+                        state.last_mouse = Some((x, y));
+                    }
+                }
+            }
+            0
+        }
+        WM_MOUSEMOVE => {
+            let x = (lparam as u32 & 0xffff) as i16 as f32;
+            let y = ((lparam as u32 >> 16) & 0xffff) as i16 as f32;
+            if let Ok(mut map) = views().lock() {
+                if let Some(state) = map.get_mut(&(hwnd as ViewHandle)) {
+                    if let Some(index) = state.drag {
+                        if let Some(ball) = state.balls.get_mut(index) {
+                            ball.x = x;
+                            ball.y = y;
+                        }
+                    }
+                    state.last_mouse = Some((x, y));
+                }
+            }
+            0
+        }
+        WM_LBUTTONUP => {
+            if let Ok(mut map) = views().lock() {
+                if let Some(state) = map.get_mut(&(hwnd as ViewHandle)) {
+                    if let Some(index) = state.drag.take() {
+                        if let Some(ball) = state.balls.get_mut(index) {
+                            ball.dragging = false;
+                            let delta = state.last_mouse.map(|(x, y)| (ball.x - x, ball.y - y)).unwrap_or((0.0, 0.0));
+                            ball.vx = delta.0 * 9.0;
+                            ball.vy = -70.0 + delta.1 * 4.0;
+                        }
+                    }
+                }
+            }
+            0
+        }        TRAY_MESSAGE if lparam as u32 == WM_RBUTTONUP || lparam as u32 == WM_LBUTTONUP => {
             let menu = CreatePopupMenu();
             if !menu.is_null() {
                 AppendMenuW(menu, MF_STRING, TRAY_SETTINGS as usize, utf16("设置…").as_ptr());
                 AppendMenuW(menu, MF_STRING, TRAY_MUSIC as usize, utf16("音乐 开/关").as_ptr());
+                AppendMenuW(menu, MF_STRING, TRAY_INTERACTIVE as usize, utf16("互动模式 开/关").as_ptr());
                 AppendMenuW(menu, MF_STRING, TRAY_CLOSE as usize, utf16("关闭飘雪").as_ptr());
                 let mut point: POINT = std::mem::zeroed();
                 windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut point);
@@ -184,6 +258,21 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             match id {
                 TRAY_SETTINGS => {
                     post_host_call(handle, "plugin.openSettings", json!({}));
+                }
+                TRAY_INTERACTIVE => {
+                    if let Ok(mut map) = views().lock() {
+                        if let Some(state) = map.get_mut(&handle) {
+                            state.interactive = !state.interactive;
+                            let hwnd = state.hwnd as HWND;
+                            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                            let next = if state.interactive {
+                                style & !(WS_EX_TRANSPARENT as isize)
+                            } else {
+                                style | WS_EX_TRANSPARENT as isize
+                            };
+                            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+                        }
+                    }
                 }
                 TRAY_MUSIC => {
                     if let Ok(mut map) = views().lock() {
@@ -470,6 +559,42 @@ fn play_track(index: usize) {
 fn play_next_track(index: usize) {
     play_track(index.wrapping_add(1));
 }
+fn play_impact() {
+    const RATE: u32 = 44_100;
+    const DURATION: f32 = 0.19;
+    let frames = (RATE as f32 * DURATION) as usize;
+    let mut pcm = Vec::with_capacity(frames * 2);
+    for i in 0..frames {
+        let time = i as f64 / RATE as f64;
+        let envelope = (-17.0 * time).exp();
+        let pitch = 210.0 - 110.0 * (time / 0.16).min(1.0);
+        let thump = (std::f64::consts::PI * 2.0 * pitch * time).sin() * 0.30;
+        let crack = ((i as u32 * 1103515245 + 12345) % 2048) as f64 / 1024.0 - 1.0;
+        let crack = crack * 0.15 * (-30.0 * time).exp();
+        let bell = (std::f64::consts::PI * 2.0 * 1760.0 * time).sin() * 0.06 * (-24.0 * time).exp();
+        let value = ((thump + crack + bell) * envelope).clamp(-0.85, 0.85);
+        pcm.extend_from_slice(&((value * 32767.0) as i16).to_le_bytes());
+    }
+    let data_size = pcm.len() as u32;
+    let mut wav = Vec::with_capacity(44 + pcm.len());
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_size).to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&RATE.to_le_bytes());
+    wav.extend_from_slice(&(RATE * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_size.to_le_bytes());
+    wav.extend_from_slice(&pcm);
+    unsafe {
+        PlaySoundW(wav.as_ptr() as *const u16, std::ptr::null_mut(), SND_MEMORY | SND_ASYNC);
+    }
+}
 fn render(state: &mut ViewState) {
     if state.bits == 0 || state.width == 0 || state.height == 0 {
         return;
@@ -538,6 +663,59 @@ fn render(state: &mut ViewState) {
         }
     }
     draw_bank(bits, state.width, state.height, bank, base_y);
+
+    // Interactive snowballs: the global cursor rolls settled balls even while
+    // the wallpaper is click-through; drag mode lets the user pick them up.
+    let mut cursor: POINT = unsafe { std::mem::zeroed() };
+    unsafe { GetCursorPos(&mut cursor) };
+    let mouse = (cursor.x as f32, cursor.y as f32);
+    let delta = state.last_mouse.map(|(x, y)| (mouse.0 - x, mouse.1 - y)).unwrap_or((0.0, 0.0));
+    state.last_mouse = Some(mouse);
+    let bank_copy = bank.clone();
+    let bank_len = bank_copy.len().max(1);
+    let bank_step = state.width as f32 / bank_len as f32;
+    let view_height = state.height as f32;
+    for ball in state.balls.iter_mut() {
+        if !ball.dragging {
+            ball.vy += 320.0 * dt;
+            ball.y += ball.vy * dt;
+            ball.x += ball.vx * dt;
+            ball.vx *= 0.992;
+            let index = ((ball.x / (bank_step * bank_len as f32)) * bank_len as f32) as usize;
+            let surface = base_y - bank_copy.get(index.min(bank_len - 1)).copied().unwrap_or(0.0);
+            if ball.y + ball.radius >= surface {
+                ball.y = surface - ball.radius;
+                if ball.vy > 40.0 {
+                    ball.vy *= -0.25;
+                    if state.last_impact.elapsed() >= std::time::Duration::from_millis(90) {
+                        play_impact();
+                        state.last_impact = Instant::now();
+                    }
+                } else {
+                    ball.vy = 0.0;
+                }
+                if (mouse.0 - ball.x).abs() < ball.radius + 26.0
+                    && (mouse.1 - (ball.y + ball.radius)).abs() < 46.0
+                {
+                    ball.x += delta.0 * 0.55;
+                    ball.radius = (ball.radius + delta.0.abs() * 0.02).min(20.0);
+                    let target = ((ball.x / state.width as f32) * bank_len as f32) as usize;
+                    if let Some(value) = bank.get_mut(target.min(bank_len - 1)) {
+                        *value = (*value + 0.1).min(30.0);
+                    }
+                }
+            }
+            if ball.x < -40.0 || ball.x > state.width as f32 + 40.0 {
+                ball.x = ball.x.clamp(0.0, state.width as f32);
+                ball.vx = 0.0;
+            }
+        }
+        draw_disk(bits, state.width, state.height, ball.x, ball.y, ball.radius, 238);
+    }
+    state.balls.retain(|ball| ball.y < view_height + 40.0);
+    if state.balls.len() > 64 {
+        state.balls.drain(0..state.balls.len() - 64);
+    }
 
     for window in state.tracked.iter() {
         let [x, y, w, _] = window.rect;
@@ -684,6 +862,11 @@ unsafe extern "C" fn create_view(
         window_request: 0,
         window_asked: 0.0,
         tracked: Vec::new(),
+        balls: Vec::new(),
+        drag: None,
+        interactive: false,
+        last_mouse: None,
+        last_impact: Instant::now() - std::time::Duration::from_millis(200),
         tray: false,
         last_tick: Instant::now(),
     };
@@ -760,6 +943,7 @@ unsafe extern "C" fn layout_view(handle: ViewHandle, width: u32, height: u32, sc
     state.dock_bank = vec![0.0; width as usize];
     state.flakes = seed_flakes((width as usize * height as usize / 9000).clamp(120, 700), width, height);
     state.gifts.clear();
+    state.balls.clear();
 }
 
 unsafe extern "C" fn view_event(handle: ViewHandle, bytes: *const u8, len: usize) {
