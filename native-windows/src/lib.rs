@@ -46,6 +46,58 @@ pub struct OtoolsPluginNativeViewApiV1 {
     pub view_event: Option<ViewEventFn>,
 }
 
+/// Native-plugin exports required by the host in addition to the native-view
+/// ABI. The WebView settings page calls a small method set through this entry.
+#[no_mangle]
+pub extern "C" fn otools_plugin_invoke(input: *const u8, len: usize, out_len: *mut usize) -> *mut u8 {
+    let response = std::panic::catch_unwind(|| {
+        if out_len.is_null() {
+            return Vec::new();
+        }
+        let request: Value = if input.is_null() || len == 0 {
+            json!({})
+        } else {
+            serde_json::from_slice(unsafe { std::slice::from_raw_parts(input, len) }).unwrap_or(json!({}))
+        };
+        let method = request.get("method").and_then(Value::as_str).unwrap_or("");
+        let value = match method {
+            "ping" => json!({"ok": true, "data": "pong"}),
+            "stats" => json!({"ok": true, "data": {}}),
+            "settings" => json!({"ok": true, "data": {"enabled": true}}),
+            "configure" | "setLocalPaths" | "trigger" | "resetSettings" | "musicAction" | "openSettings" => {
+                json!({"ok": true, "data": {}})
+            }
+            "music" => json!({"ok": true, "data": {"tracks": [], "playing": false}}),
+            _ => json!({"ok": false, "error": "unknownMethod"}),
+        };
+        serde_json::to_vec(&value).unwrap_or_default()
+    })
+    .unwrap_or_else(|_| br#"{"ok":false,"error":"panic"}"#.to_vec());
+
+    if response.is_empty() {
+        return std::ptr::null_mut();
+    }
+    let layout = std::alloc::Layout::from_size_align(response.len(), 1).expect("valid layout");
+    let pointer = unsafe { std::alloc::alloc(layout) };
+    if pointer.is_null() {
+        return std::ptr::null_mut();
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(response.as_ptr(), pointer, response.len());
+        *out_len = response.len();
+    }
+    pointer
+}
+
+#[no_mangle]
+pub extern "C" fn otools_plugin_free(pointer: *mut u8, len: usize) {
+    if pointer.is_null() || len == 0 {
+        return;
+    }
+    if let Ok(layout) = std::alloc::Layout::from_size_align(len, 1) {
+        unsafe { std::alloc::dealloc(pointer, layout) };
+    }
+}
 #[no_mangle]
 pub extern "C" fn otools_plugin_native_view_api_v1() -> *const OtoolsPluginNativeViewApiV1 {
     static API: OtoolsPluginNativeViewApiV1 = OtoolsPluginNativeViewApiV1 {
