@@ -159,6 +159,7 @@ struct Flake {
     speed: f32,
     drift: f32,
     depth: f32,
+    layer: u8, // 0=small soft, 1=mid soft, 2=large crystal (matches snowLayers)
 }
 
 struct ViewState {
@@ -398,16 +399,25 @@ fn create_dib(width: u32, height: u32) -> Result<(usize, usize, usize), String> 
 }
 
 fn seed_flakes(count: usize, width: u32, height: u32) -> Vec<Flake> {
+    // Three layers like upstream snowLayers: small/mid soft sprites and a
+    // minority of large six-arm crystals that catch the light.
     (0..count)
         .map(|i| {
             let seed = (i as f32 * 37.17) % 1.0;
+            let layer: u8 = (i % 9 / 3) as u8; // 0,1,2 evenly
+            let (radius, speed, depth) = match layer {
+                0 => (1.0 + ((i * 7) % 12) as f32 / 10.0, 24.0 + ((i * 13) % 17) as f32, 0.34 + ((i * 29) % 22) as f32 / 100.0),
+                1 => (2.0 + ((i * 5) % 16) as f32 / 10.0, 44.0 + ((i * 11) % 27) as f32, 0.60 + ((i * 17) % 26) as f32 / 100.0),
+                _ => (3.4 + ((i * 3) % 24) as f32 / 10.0, 75.0 + ((i * 19) % 41) as f32, 0.88 + ((i * 7) % 12) as f32 / 100.0),
+            };
             Flake {
                 x: seed * width as f32,
                 y: ((i as f32 * 71.31) % height as f32),
-                radius: 1.0 + ((i * 7) % 23) as f32 / 10.0,
-                speed: 18.0 + ((i * 13) % 60) as f32,
+                radius,
+                speed,
                 drift: -12.0 + ((i * 17) % 24) as f32,
-                depth: 0.35 + ((i * 29) % 100) as f32 / 100.0 * 0.65,
+                depth,
+                layer,
             }
         })
         .collect()
@@ -425,50 +435,248 @@ fn seed_bank(width: u32, depth: f32) -> Vec<f32> {
         })
         .collect()
 }
+// ---------------------------------------------------------------------------
+// Premultiplied-alpha software raster core. The 32bpp top-down DIB is presented
+// with UpdateLayeredWindow(ULW_ALPHA, AC_SRC_ALPHA), which expects RGB already
+// multiplied by A. Every write keeps that invariant; source-over and additive
+// blending reproduce SpriteKit's warm gradients and additive glows.
+// ---------------------------------------------------------------------------
+
+#[inline]
+fn put_pixel(bits: &mut [u8], width: u32, x: i32, y: i32, pr: u8, pg: u8, pb: u8, a: u8) {
+    if x < 0 || y < 0 || x >= width as i32 { return; }
+    let idx = (y as usize * width as usize + x as usize) * 4;
+    if idx + 3 >= bits.len() { return; }
+    let sa = a as u32;
+    let inv = 255 - sa;
+    bits[idx]     = pb + ((bits[idx] as u32 * inv / 255) as u8);
+    bits[idx + 1] = pg + ((bits[idx + 1] as u32 * inv / 255) as u8);
+    bits[idx + 2] = pr + ((bits[idx + 2] as u32 * inv / 255) as u8);
+    bits[idx + 3] = a  + ((bits[idx + 3] as u32 * inv / 255) as u8);
+}
+
+#[inline]
+fn add_pixel(bits: &mut [u8], width: u32, x: i32, y: i32, pr: u8, pg: u8, pb: u8, a: u8) {
+    if x < 0 || y < 0 || x >= width as i32 { return; }
+    let idx = (y as usize * width as usize + x as usize) * 4;
+    if idx + 3 >= bits.len() { return; }
+    bits[idx]     = bits[idx].saturating_add(pb);
+    bits[idx + 1] = bits[idx + 1].saturating_add(pg);
+    bits[idx + 2] = bits[idx + 2].saturating_add(pr);
+    bits[idx + 3] = bits[idx + 3].saturating_add(a);
+}
+
 fn blend_pixel(bits: &mut [u8], width: u32, x: i32, y: i32, color: (u8, u8, u8, u8)) {
-    if x < 0 || y < 0 || x >= width as i32 {
-        return;
+    let a = color.3 as u32;
+    if a == 0 { return; }
+    let pr = (color.0 as u32 * a / 255) as u8;
+    let pg = (color.1 as u32 * a / 255) as u8;
+    let pb = (color.2 as u32 * a / 255) as u8;
+    put_pixel(bits, width, x, y, pr, pg, pb, color.3);
+}
+
+fn blend_add(bits: &mut [u8], width: u32, x: i32, y: i32, color: (u8, u8, u8, u8)) {
+    let a = color.3 as u32;
+    if a == 0 { return; }
+    let pr = (color.0 as u32 * a / 255) as u8;
+    let pg = (color.1 as u32 * a / 255) as u8;
+    let pb = (color.2 as u32 * a / 255) as u8;
+    add_pixel(bits, width, x, y, pr, pg, pb, color.3);
+}
+
+// ---- precomputed gradient sprites: the SpriteKit SKTexture equivalent ----
+
+struct Tex { w: u32, h: u32, data: Vec<u8> } // premultiplied BGRA
+
+fn make_radial(size: u32, center: (f32, f32), radius: f32, stops: &[(f32, [f32; 4])]) -> Tex {
+    let mut data = vec![0u8; size as usize * size as usize * 4];
+    for y in 0..size {
+        for x in 0..size {
+            let dx = (x as f32 + 0.5) / size as f32 - center.0;
+            let dy = (y as f32 + 0.5) / size as f32 - center.1;
+            let d = (dx * dx + dy * dy).sqrt() / radius;
+            let mut col = [0f32; 4];
+            if d <= stops[0].0 {
+                col = stops[0].1;
+            } else {
+                for i in 0..stops.len() - 1 {
+                    let (p0, c0) = stops[i];
+                    let (p1, c1) = stops[i + 1];
+                    if d <= p1 {
+                        let t = ((d - p0) / (p1 - p0).max(1e-6)).clamp(0.0, 1.0);
+                        for k in 0..4 { col[k] = c0[k] + (c1[k] - c0[k]) * t; }
+                        break;
+                    }
+                }
+            }
+            if col[3] <= 0.0 { continue; }
+            let idx = (y as usize * size as usize + x as usize) * 4;
+            let a = (col[3].clamp(0.0, 1.0) * 255.0) as u8;
+            if a == 0 { continue; }
+            data[idx]     = (col[2].clamp(0.0, 1.0) * a as f32) as u8;
+            data[idx + 1] = (col[1].clamp(0.0, 1.0) * a as f32) as u8;
+            data[idx + 2] = (col[0].clamp(0.0, 1.0) * a as f32) as u8;
+            data[idx + 3] = a;
+        }
     }
-    let index = (y as usize * width as usize + x as usize) * 4;
-    if index + 3 >= bits.len() {
-        return;
+    Tex { w: size, h: size, data }
+}
+
+fn tex_line(t: &mut Tex, x0: f32, y0: f32, x1: f32, y1: f32, w: f32) {
+    let steps = ((x1 - x0).abs().max((y1 - y0).abs()).ceil() as usize) + 1;
+    for s in 0..steps {
+        let f = s as f32 / steps as f32;
+        let x = x0 + (x1 - x0) * f;
+        let y = y0 + (y1 - y0) * f;
+        for yy in (y - w) as i32..=(y + w) as i32 {
+            for xx in (x - w) as i32..=(x + w) as i32 {
+                if xx < 0 || yy < 0 || xx >= t.w as i32 || yy >= t.h as i32 { continue; }
+                let ddx = xx as f32 - x; let ddy = yy as f32 - y;
+                if ddx * ddx + ddy * ddy > w * w { continue; }
+                let idx = (yy as usize * t.w as usize + xx as usize) * 4;
+                let a = 242u8;
+                t.data[idx]     = (250.0 / 255.0 * a as f32) as u8;
+                t.data[idx + 1] = (249.0 / 255.0 * a as f32) as u8;
+                t.data[idx + 2] = (240.0 / 255.0 * a as f32) as u8;
+                t.data[idx + 3] = a;
+            }
+        }
     }
-    let (r, g, b, a) = color;
-    if a >= bits[index + 3] {
-        bits[index] = b;
-        bits[index + 1] = g;
-        bits[index + 2] = r;
-        bits[index + 3] = a;
+}
+
+fn make_crystal(size: u32) -> Tex {
+    let mut t = make_radial(size, (0.5, 0.5), 0.5, &[
+        (0.0, [1.0, 0.99, 0.95, 1.0]),
+        (0.32, [1.0, 0.96, 0.86, 0.72]),
+        (0.62, [1.0, 0.84, 0.52, 0.22]),
+        (1.0, [1.0, 0.80, 0.45, 0.0]),
+    ]);
+    let c = size as f32 / 2.0;
+    for i in 0..6 {
+        let ang = i as f32 * std::f32::consts::PI / 3.0;
+        let dx = ang.cos(); let dy = ang.sin();
+        tex_line(&mut t, c, c, c + dx * size as f32 * 0.45, c + dy * size as f32 * 0.45, 1.9);
+        for (f, len) in [(0.20f32, 0.11f32), (0.33f32, 0.095f32)] {
+            let px = c + dx * size as f32 * f;
+            let py = c + dy * size as f32 * f;
+            for side in [-1.0f32, 1.0f32] {
+                let br = ang + side * (std::f32::consts::PI / 3.4);
+                tex_line(&mut t, px, py, px + br.cos() * size as f32 * len, py + br.sin() * size as f32 * len, 1.3);
+            }
+        }
+    }
+    t
+}
+
+fn make_ball(size: u32) -> Tex {
+    let mut data = vec![0u8; size as usize * size as usize * 4];
+    for y in 0..size {
+        for x in 0..size {
+            let fx = (x as f32 + 0.5) / size as f32;
+            let fy = (y as f32 + 0.5) / size as f32;
+            let dc = ((fx - 0.5) * (fx - 0.5) + (fy - 0.5) * (fy - 0.5)).sqrt();
+            if dc > 0.5 { continue; }
+            let dh = ((fx - 0.36) * (fx - 0.36) + (fy - 0.30) * (fy - 0.30)).sqrt();
+            let t = (dh / 0.78).clamp(0.0, 1.0);
+            let edge = ((0.5 - dc) / 0.05).clamp(0.0, 1.0);
+            let a = (255.0 * edge) as u8;
+            let idx = (y as usize * size as usize + x as usize) * 4;
+            data[idx]     = ((1.0 - 0.16 * t) * a as f32) as u8;
+            data[idx + 1] = ((1.0 - 0.32 * t) * a as f32) as u8;
+            data[idx + 2] = ((1.0 - 0.40 * t) * a as f32) as u8;
+            data[idx + 3] = a;
+        }
+    }
+    Tex { w: size, h: size, data }
+}
+
+struct Textures { soft: Tex, crystal: Tex, glow: Tex, ball: Tex, moon: Tex }
+static TEX: OnceLock<Textures> = OnceLock::new();
+fn textures() -> &'static Textures {
+    TEX.get_or_init(|| {
+        let soft = make_radial(32, (0.5, 0.5), 0.5, &[
+            (0.0, [1.0, 0.99, 0.95, 1.0]),
+            (0.32, [1.0, 0.96, 0.86, 0.72]),
+            (0.62, [1.0, 0.84, 0.52, 0.22]),
+            (1.0, [1.0, 0.80, 0.45, 0.0]),
+        ]);
+        let crystal = make_crystal(48);
+        let glow = make_radial(32, (0.5, 0.5), 0.5, &[
+            (0.0, [1.0, 0.95, 0.78, 0.95]),
+            (0.28, [1.0, 0.82, 0.50, 0.32]),
+            (1.0, [1.0, 0.70, 0.36, 0.0]),
+        ]);
+        let ball = make_ball(48);
+        let moon = make_radial(64, (0.5, 0.5), 0.5, &[
+            (0.0, [1.0, 0.98, 0.90, 1.0]),
+            (0.30, [1.0, 0.94, 0.78, 0.85]),
+            (0.70, [1.0, 0.85, 0.60, 0.25]),
+            (1.0, [1.0, 0.80, 0.45, 0.0]),
+        ]);
+        Textures { soft, crystal, glow, ball, moon }
+    })
+}
+
+#[inline]
+fn blit_tex(bits: &mut [u8], w: u32, h: u32, tex: &Tex, cx: f32, cy: f32,
+            size: f32, alpha: f32, additive: bool, tint: [f32; 3]) {
+    if size <= 0.0 || alpha <= 0.0 { return; }
+    let left = (cx - size / 2.0).round() as i32;
+    let top = (cy - size / 2.0).round() as i32;
+    for ty in 0..tex.h {
+        let dy = top + ((ty as f32 / tex.h as f32) * size) as i32;
+        if dy < 0 || dy >= h as i32 { continue; }
+        for tx in 0..tex.w {
+            let dx = left + ((tx as f32 / tex.w as f32) * size) as i32;
+            if dx < 0 || dx >= w as i32 { continue; }
+            let si = (ty as usize * tex.w as usize + tx as usize) * 4;
+            let sa = tex.data[si + 3];
+            if sa == 0 { continue; }
+            let a = (sa as f32 * alpha) as u8;
+            if a == 0 { continue; }
+            let pr = (tex.data[si + 2] as f32 * alpha * tint[0]) as u8;
+            let pg = (tex.data[si + 1] as f32 * alpha * tint[1]) as u8;
+            let pb = (tex.data[si]     as f32 * alpha * tint[2]) as u8;
+            if additive { add_pixel(bits, w, dx, dy, pr, pg, pb, a); }
+            else { put_pixel(bits, w, dx, dy, pr, pg, pb, a); }
+        }
     }
 }
 
 fn draw_disk(bits: &mut [u8], width: u32, height: u32, cx: f32, cy: f32, radius: f32, alpha: u8) {
+    let t = textures();
+    blit_tex(bits, width, height, &t.soft, cx, cy, radius * 5.0, alpha as f32 / 255.0, false, [1.0, 1.0, 1.0]);
+}
+
+fn draw_cdisk(bits: &mut [u8], width: u32, height: u32, cx: f32, cy: f32, radius: f32, color: (u8, u8, u8, u8)) {
     let r = radius.ceil() as i32 + 1;
     for y in (cy as i32 - r)..=(cy as i32 + r) {
-        if y < 0 || y >= height as i32 {
-            continue;
-        }
+        if y < 0 || y >= height as i32 { continue; }
         for x in (cx as i32 - r)..=(cx as i32 + r) {
-            let dx = x as f32 - cx;
-            let dy = y as f32 - cy;
-            if dx * dx + dy * dy <= radius * radius {
-                blend_pixel(bits, width, x, y, (255, 252, 244, alpha));
+            let dx = x as f32 - cx; let dy = y as f32 - cy;
+            let d = (dx * dx + dy * dy).sqrt();
+            if d <= radius {
+                let edge = ((radius - d) / 1.5).clamp(0.0, 1.0);
+                blend_pixel(bits, width, x, y, (color.0, color.1, color.2, (color.3 as f32 * edge) as u8));
             }
         }
     }
 }
 
-fn draw_bank(bits: &mut [u8], width: u32, height: u32, bank: &[f32], origin_x: f32, band_width: f32, base_y: f32) {
-    if bank.is_empty() {
-        return;
+fn draw_line(bits: &mut [u8], width: u32, height: u32, x0: f32, y0: f32, x1: f32, y1: f32, thickness: f32, color: (u8, u8, u8, u8)) {
+    let steps = ((x1 - x0).abs().max((y1 - y0).abs())).ceil() as usize + 1;
+    for i in 0..steps {
+        let t = i as f32 / steps as f32;
+        let x = x0 + (x1 - x0) * t;
+        let y = y0 + (y1 - y0) * t;
+        draw_cdisk(bits, width, height, x, y, thickness * 0.5, color);
     }
-    let step = band_width / bank.len() as f32;
-    for (i, value) in bank.iter().enumerate() {
-        let x = (origin_x + i as f32 * step) as i32;
-        for y in (base_y - *value) as i32..=base_y as i32 {
-            if y >= 0 && y < height as i32 {
-                blend_pixel(bits, width, x, y, (252, 252, 255, 248));
-            }
+}
+
+fn draw_rect(bits: &mut [u8], width: u32, _height: u32, x: i32, y: i32, w: i32, h: i32, color: (u8, u8, u8, u8)) {
+    for py in y..(y + h) {
+        for px in x..(x + w) {
+            blend_pixel(bits, width, px, py, color);
         }
     }
 }
@@ -488,41 +696,35 @@ fn snow_surface(x: f32, width: u32, height: u32, dock: Option<[f32; 4]>, bank: &
     let index = ((x / width.max(1) as f32) * n as f32) as usize;
     (height as f32 - 2.0) - bank.get(index.min(n - 1)).copied().unwrap_or(0.0)
 }
-
-fn draw_line(bits: &mut [u8], width: u32, height: u32, x0: f32, y0: f32, x1: f32, y1: f32, thickness: f32, color: (u8, u8, u8, u8)) {
-    let steps = ((x1 - x0).abs().max((y1 - y0).abs())).ceil() as usize + 1;
-    for i in 0..steps {
-        let t = i as f32 / steps as f32;
-        let x = x0 + (x1 - x0) * t;
-        let y = y0 + (y1 - y0) * t;
-        draw_disk(bits, width, height, x, y, thickness * 0.5, color.3);
-    }
-}
-
-fn draw_ellipse(bits: &mut [u8], width: u32, _height: u32, cx: f32, cy: f32, rx: f32, ry: f32, color: (u8, u8, u8, u8)) {
-    if rx <= 0.0 || ry <= 0.0 { return; }
-    for y in (cy - ry) as i32..=(cy + ry) as i32 {
-        for x in (cx - rx) as i32..=(cx + rx) as i32 {
-            let dx = (x as f32 - cx) / rx;
-            let dy = (y as f32 - cy) / ry;
-            if dx * dx + dy * dy <= 1.0 {
-                blend_pixel(bits, width, x, y, color);
+fn draw_bank(bits: &mut [u8], width: u32, height: u32, bank: &[f32], origin_x: f32, band_width: f32, base_y: f32) {
+    if bank.is_empty() { return; }
+    let step = band_width / bank.len() as f32;
+    for (i, &h) in bank.iter().enumerate() {
+        if h <= 0.2 { continue; }
+        let x = (origin_x + i as f32 * step).round() as i32;
+        let top = (base_y - h).round() as i32;
+        let bot = base_y.round() as i32;
+        for y in top..bot {
+            if y < 0 || y >= height as i32 { continue; }
+            let depth = y - top;
+            if depth <= 1 {
+                blend_pixel(bits, width, x, y, (255, 252, 246, 252));
+            } else if depth <= 4 {
+                blend_pixel(bits, width, x, y, (214, 224, 244, 240));
+            } else {
+                blend_pixel(bits, width, x, y, (168, 186, 224, 235));
             }
         }
-    }
-}
-
-fn draw_rect(bits: &mut [u8], width: u32, _height: u32, x: i32, y: i32, w: i32, h: i32, color: (u8, u8, u8, u8)) {
-    for py in y..(y + h) {
-        for px in x..(x + w) {
-            blend_pixel(bits, width, px, py, color);
+        if h > 0.6 && top >= 0 && top < height as i32 {
+            blend_add(bits, width, x, top, (255, 220, 140, 120));
+            if top + 1 < height as i32 { blend_add(bits, width, x, top + 1, (255, 232, 170, 70)); }
         }
     }
 }
 
 fn draw_garland(bits: &mut [u8], width: u32, height: u32, left: f32, right: f32, base_y: f32, time: f32) {
     if right - left < 60.0 { return; }
-    let wire = (26, 58, 40, 190);
+    let t = textures();
     let swags = ((right - left) / 130.0).round().clamp(1.0, 6.0) as usize;
     let span = (right - left) / swags as f32;
     let colors: [(u8, u8, u8); 4] = [(240, 60, 70), (250, 200, 70), (90, 200, 120), (110, 170, 245)];
@@ -533,61 +735,82 @@ fn draw_garland(bits: &mut [u8], width: u32, height: u32, left: f32, right: f32,
             let b = (step + 1) as f32 / 12.0;
             let ya = base_y + (a * 3.14159).sin() * 9.0;
             let yb = base_y + (b * 3.14159).sin() * 9.0;
-            draw_line(bits, width, height, x0 + a * span, ya, x0 + b * span, yb, 1.5, wire);
+            draw_line(bits, width, height, x0 + a * span, ya, x0 + b * span, yb, 3.0, (60, 120, 80, 45));
+            draw_line(bits, width, height, x0 + a * span, ya, x0 + b * span, yb, 1.4, (26, 58, 40, 205));
         }
         for bulb in 0..5 {
-            let t = (bulb as f32 + 0.5) / 5.0;
-            let bx = x0 + t * span;
-            let by = base_y + (t * 3.14159).sin() * 9.0 + 3.0;
-            let twinkle = ((time * 2.2 + (swag * 5 + bulb) as f32 * 0.9).sin() + 1.0) * 0.5;
+            let u = (bulb as f32 + 0.5) / 5.0;
+            let bx = x0 + u * span;
+            let by = base_y + (u * 3.14159).sin() * 9.0 + 3.0;
             let c = colors[(swag + bulb) % colors.len()];
-            draw_ellipse(bits, width, height, bx, by, 6.0 + twinkle, 6.0 + twinkle, (c.0, c.1, c.2, 45));
-            draw_ellipse(bits, width, height, bx, by, 3.0 + twinkle, 3.0 + twinkle, (c.0, c.1, c.2, 220));
+            let tw = ((time * 2.2 + (swag * 5 + bulb) as f32 * 0.9).sin() + 1.0) * 0.5;
+            blit_tex(bits, width, height, &t.glow, bx, by, 20.0 + tw * 9.0,
+                     0.42 + tw * 0.30, true, [c.0 as f32 / 255.0, c.1 as f32 / 255.0, c.2 as f32 / 255.0]);
+            draw_cdisk(bits, width, height, bx, by + 5.0, 1.6, (50, 46, 42, 235));
+            draw_cdisk(bits, width, height, bx, by, 3.2 + tw * 0.8, (c.0, c.1, c.2, 238));
+            draw_cdisk(bits, width, height, bx - 0.8, by - 0.8, 1.4 + tw * 0.5, (255, 250, 235, 250));
         }
     }
 }
 
 fn draw_snowman(bits: &mut [u8], width: u32, height: u32, cx: f32, base_y: f32, time: f32) {
+    let t = textures();
     let hop = (time * 1.3).sin().abs() * 6.0;
     let y = base_y - hop;
-    let white = (252, 252, 255, 240);
-    let dark = (40, 44, 52, 240);
-    draw_ellipse(bits, width, height, cx, y - 9.0, 12.0, 11.0, white);
-    draw_ellipse(bits, width, height, cx, y - 25.0, 8.0, 8.0, white);
-    draw_rect(bits, width, height, cx as i32 - 9, (y - 33.0) as i32, 18, 3, dark);
-    draw_rect(bits, width, height, cx as i32 - 6, (y - 41.0) as i32, 12, 9, dark);
-    draw_line(bits, width, height, cx - 7.0, y - 18.0, cx + 7.0, y - 18.0, 3.0, (190, 35, 50, 235));
-    draw_ellipse(bits, width, height, cx - 3.0, y - 27.0, 1.3, 1.3, dark);
-    draw_ellipse(bits, width, height, cx + 3.0, y - 27.0, 1.3, 1.3, dark);
-    draw_ellipse(bits, width, height, cx, y - 19.0, 1.2, 1.2, dark);
-    draw_ellipse(bits, width, height, cx, y - 13.0, 1.2, 1.2, dark);
-    draw_line(bits, width, height, cx + 1.0, y - 24.0, cx + 9.0, y - 22.0, 2.0, (235, 130, 45, 240));
+    blit_tex(bits, width, height, &t.ball, cx, y - 10.0, 28.0, 1.0, false, [1.0, 1.0, 1.0]);
+    blit_tex(bits, width, height, &t.ball, cx, y - 26.0, 20.0, 1.0, false, [1.0, 1.0, 1.0]);
+    draw_line(bits, width, height, cx - 9.0, y - 16.0, cx - 20.0, y - 22.0, 1.2, (90, 62, 40, 235));
+    draw_line(bits, width, height, cx + 9.0, y - 16.0, cx + 20.0, y - 21.0, 1.2, (90, 62, 40, 235));
+    draw_cdisk(bits, width, height, cx, y - 20.0, 7.5, (190, 35, 50, 235));
+    draw_line(bits, width, height, cx + 2.0, y - 19.0, cx + 11.0, y - 14.0, 3.0, (190, 35, 50, 235));
+    for (ex, ey) in [(-3.0f32, -28.0f32), (3.0, -28.0), (0.0, -12.0), (0.0, -7.0)] {
+        draw_cdisk(bits, width, height, cx + ex, y + ey, 1.3, (35, 38, 46, 245));
+    }
+    draw_line(bits, width, height, cx, y - 25.0, cx + 9.0, y - 23.0, 2.2, (235, 130, 45, 245));
+    draw_rect(bits, width, height, cx as i32 - 10, (y - 34.0) as i32, 20, 4, (42, 40, 48, 245));
+    draw_rect(bits, width, height, cx as i32 - 7, (y - 43.0) as i32, 14, 10, (42, 40, 48, 245));
+    draw_rect(bits, width, height, cx as i32 - 7, (y - 36.0) as i32, 14, 3, (190, 35, 50, 245));
 }
 
 fn draw_sleigh(bits: &mut [u8], width: u32, height: u32, x: f32, y: f32, time: f32) {
-    let red = (186, 30, 44, 235);
-    let gold = (244, 188, 60, 235);
+    let t = textures();
     let brown = (110, 58, 28, 235);
-    let white = (250, 248, 242, 220);
-    // Reindeer team: four simple silhouettes with antlers.
+    let gold = (244, 188, 60, 235);
     for i in 0..4 {
         let dx = x - 34.0 - i as f32 * 22.0;
         let dy = y + (time * 1.6 + i as f32 * 0.8).sin() * 5.0;
-        draw_ellipse(bits, width, height, dx, dy, 7.0, 4.0, brown);
-        draw_ellipse(bits, width, height, dx + 6.0, dy - 5.0, 3.0, 3.0, brown);
+        blit_tex(bits, width, height, &t.ball, dx, dy, 17.0, 1.0, false, [0.52, 0.30, 0.16]);
+        blit_tex(bits, width, height, &t.ball, dx + 6.0, dy - 5.0, 9.0, 1.0, false, [0.52, 0.30, 0.16]);
         draw_line(bits, width, height, dx - 4.0, dy + 2.0, dx - 6.0, dy + 9.0, 1.5, brown);
         draw_line(bits, width, height, dx + 3.0, dy + 2.0, dx + 5.0, dy + 9.0, 1.5, brown);
         draw_line(bits, width, height, dx + 5.0, dy - 7.0, dx + 8.0, dy - 12.0, 1.2, brown);
         draw_line(bits, width, height, dx + 8.0, dy - 12.0, dx + 11.0, dy - 9.0, 1.2, brown);
+        if i == 0 {
+            draw_cdisk(bits, width, height, dx + 9.0, dy - 4.0, 2.2, (255, 60, 60, 240));
+            blit_tex(bits, width, height, &t.glow, dx + 9.0, dy - 4.0, 12.0, 0.5, true, [1.0, 0.2, 0.2]);
+        }
     }
-    // Sleigh body and runners.
-    draw_rect(bits, width, height, x as i32 - 18, y as i32 - 10, 36, 16, red);
+    blit_tex(bits, width, height, &t.ball, x, y - 2.0, 40.0, 1.0, false, [0.75, 0.14, 0.20]);
     draw_line(bits, width, height, x - 24.0, y + 8.0, x + 22.0, y + 8.0, 2.0, gold);
     draw_line(bits, width, height, x + 18.0, y - 12.0, x + 26.0, y - 20.0, 2.0, gold);
-    // Santa.
-    draw_ellipse(bits, width, height, x, y - 18.0, 7.0, 8.0, red);
-    draw_ellipse(bits, width, height, x, y - 27.0, 4.0, 4.0, (240, 200, 165, 235));
-    draw_ellipse(bits, width, height, x, y - 31.0, 5.0, 3.0, white);
+    blit_tex(bits, width, height, &t.ball, x, y - 18.0, 18.0, 1.0, false, [0.75, 0.14, 0.20]);
+    blit_tex(bits, width, height, &t.ball, x, y - 27.0, 10.0, 1.0, false, [0.94, 0.78, 0.62]);
+    blit_tex(bits, width, height, &t.ball, x, y - 31.0, 12.0, 1.0, false, [1.0, 1.0, 1.0]);
+}
+
+fn draw_backdrop(bits: &mut [u8], width: u32, height: u32, time: f32) {
+    let t = textures();
+    let mx = width as f32 * 0.78;
+    let my = height as f32 * 0.24;
+    blit_tex(bits, width, height, &t.moon, mx, my, height as f32 * 0.055, 0.22, true, [1.0, 1.0, 1.0]);
+    blit_tex(bits, width, height, &t.moon, mx, my, height as f32 * 0.030, 0.34, false, [1.0, 1.0, 1.0]);
+    for i in 0..18 {
+        let fx = (i as f32 * 0.061 + 0.03) % 1.0;
+        let fy = 0.10 + ((i as f32 * 0.37).fract()) * 0.35;
+        let tw = 0.5 + 0.5 * (time * 0.8 + i as f32 * 1.7).sin();
+        blit_tex(bits, width, height, &t.glow, fx * width as f32, fy * height as f32,
+                 6.0, 0.10 + tw * 0.12, true, [1.0, 0.93, 0.80]);
+    }
 }
 const TRACKS: [&str; 5] = [
     "Dance Of The Sugar Plum Fairies.mp3",
@@ -701,6 +924,7 @@ fn render(state: &mut ViewState) {
     let height = state.height as usize;
     let bits = unsafe { std::slice::from_raw_parts_mut(state.bits as *mut u8, width * height * 4) };
     bits.fill(0);
+    draw_backdrop(bits, state.width, state.height, state.time);
 
     let now = Instant::now();
     let dt = now.duration_since(state.last_tick).as_secs_f32().min(0.05);
@@ -729,7 +953,11 @@ fn render(state: &mut ViewState) {
             flake.x >= x && flake.x <= x + w && flake.y >= y && flake.y <= y + h
         });
         if !occluded {
-            draw_disk(bits, state.width, state.height, flake.x, flake.y, flake.radius * flake.depth, (150.0 + 105.0 * flake.depth) as u8);
+            let t = textures();
+            let tex = if flake.layer == 2 { &t.crystal } else { &t.soft };
+            let size = flake.radius * flake.depth * 5.0;
+            let alpha = (0.42 + 0.55 * flake.depth) as f32;
+            blit_tex(bits, state.width, state.height, tex, flake.x, flake.y, size, alpha, false, [1.0, 1.0, 1.0]);
         }
     }
 
