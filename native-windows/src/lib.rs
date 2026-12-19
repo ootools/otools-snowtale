@@ -640,28 +640,55 @@ fn textures() -> &'static Textures {
 fn blit_tex(bits: &mut [u8], w: u32, h: u32, tex: &Tex, cx: f32, cy: f32,
             size: f32, alpha: f32, additive: bool, tint: [f32; 3]) {
     if size <= 0.0 || alpha <= 0.0 { return; }
-    let left = (cx - size / 2.0).round() as i32;
-    let top = (cy - size / 2.0).round() as i32;
-    for ty in 0..tex.h {
-        let dy = top + ((ty as f32 / tex.h as f32) * size) as i32;
-        if dy < 0 || dy >= h as i32 { continue; }
-        for tx in 0..tex.w {
-            let dx = left + ((tx as f32 / tex.w as f32) * size) as i32;
-            if dx < 0 || dx >= w as i32 { continue; }
-            let si = (ty as usize * tex.w as usize + tx as usize) * 4;
+    // Iterate DESTINATION pixels and sample the texture, instead of walking the
+    // whole texture: a 13px flake touches ~170 px, not the full 32x32 source.
+    let side = size.round().max(1.0) as i32;
+    let left = (cx - size * 0.5).round() as i32;
+    let top = (cy - size * 0.5).round() as i32;
+    let scale_x = tex.w as f32 / size;
+    let scale_y = tex.h as f32 / size;
+    let tw = tex.w as usize;
+    let th = tex.h as usize;
+    let mut y0 = 0;
+    let mut y1 = side;
+    if top < 0 { y0 = -top; }
+    if top + side > h as i32 { y1 = h as i32 - top; }
+    let mut x0 = 0;
+    let mut x1 = side;
+    if left < 0 { x0 = -left; }
+    if left + side > w as i32 { x1 = w as i32 - left; }
+    for dy in y0..y1 {
+        let ty = ((dy as f32 + 0.5) * scale_y) as usize;
+        if ty >= th { continue; }
+        let row = (top + dy) as usize * w as usize;
+        let trow = ty * tw;
+        for dx in x0..x1 {
+            let tx = ((dx as f32 + 0.5) * scale_x) as usize;
+            if tx >= tw { continue; }
+            let si = (trow + tx) * 4;
             let sa = tex.data[si + 3];
             if sa == 0 { continue; }
             let a = (sa as f32 * alpha) as u8;
             if a == 0 { continue; }
+            let di = (row + (left + dx) as usize) * 4;
             let pr = (tex.data[si + 2] as f32 * alpha * tint[0]) as u8;
             let pg = (tex.data[si + 1] as f32 * alpha * tint[1]) as u8;
             let pb = (tex.data[si]     as f32 * alpha * tint[2]) as u8;
-            if additive { add_pixel(bits, w, dx, dy, pr, pg, pb, a); }
-            else { put_pixel(bits, w, dx, dy, pr, pg, pb, a); }
+            if additive {
+                bits[di]     = bits[di].saturating_add(pb);
+                bits[di + 1] = bits[di + 1].saturating_add(pg);
+                bits[di + 2] = bits[di + 2].saturating_add(pr);
+                bits[di + 3] = bits[di + 3].saturating_add(a);
+            } else {
+                let inv = 255 - a as u32;
+                bits[di]     = pb + ((bits[di] as u32 * inv / 255) as u8);
+                bits[di + 1] = pg + ((bits[di + 1] as u32 * inv / 255) as u8);
+                bits[di + 2] = pr + ((bits[di + 2] as u32 * inv / 255) as u8);
+                bits[di + 3] = a  + ((bits[di + 3] as u32 * inv / 255) as u8);
+            }
         }
     }
 }
-
 fn draw_disk(bits: &mut [u8], width: u32, height: u32, cx: f32, cy: f32, radius: f32, alpha: u8) {
     let t = textures();
     blit_tex(bits, width, height, &t.soft, cx, cy, radius * 5.0, alpha as f32 / 255.0, false, [1.0, 1.0, 1.0]);
@@ -669,15 +696,24 @@ fn draw_disk(bits: &mut [u8], width: u32, height: u32, cx: f32, cy: f32, radius:
 
 fn draw_cdisk(bits: &mut [u8], width: u32, height: u32, cx: f32, cy: f32, radius: f32, color: (u8, u8, u8, u8)) {
     let r = radius.ceil() as i32 + 1;
+    let r2 = radius * radius;
+    // Only the outer 1.5px ring needs sqrt for the soft edge; the core is a
+    // plain squared-distance test.
+    let inner = (radius - 1.5).max(0.0);
+    let inner2 = inner * inner;
     for y in (cy as i32 - r)..=(cy as i32 + r) {
         if y < 0 || y >= height as i32 { continue; }
         for x in (cx as i32 - r)..=(cx as i32 + r) {
             let dx = x as f32 - cx; let dy = y as f32 - cy;
-            let d = (dx * dx + dy * dy).sqrt();
-            if d <= radius {
-                let edge = ((radius - d) / 1.5).clamp(0.0, 1.0);
-                blend_pixel(bits, width, x, y, (color.0, color.1, color.2, (color.3 as f32 * edge) as u8));
-            }
+            let d2 = dx * dx + dy * dy;
+            if d2 > r2 { continue; }
+            let a = if d2 <= inner2 {
+                color.3
+            } else {
+                let edge = ((radius - d2.sqrt()) / 1.5).clamp(0.0, 1.0);
+                (color.3 as f32 * edge) as u8
+            };
+            blend_pixel(bits, width, x, y, (color.0, color.1, color.2, a));
         }
     }
 }
@@ -993,8 +1029,6 @@ fn debug_line(message: &str) {
     }
 }
 fn render(state: &mut ViewState) {
-    debug_line("render called");
-
     if state.bits == 0 || state.width == 0 || state.height == 0 {
         return;
     }
@@ -1008,10 +1042,6 @@ fn render(state: &mut ViewState) {
     let dt = now.duration_since(state.last_tick).as_secs_f32().min(0.05);
     state.last_tick = now;
     state.time += dt;
-    if state.window_request == 0 && state.time - state.window_asked > 2.0 {
-        state.window_asked = state.time;
-        state.window_request = post_host_call(state.hwnd as ViewHandle, "window.list", json!({}));
-    }
     let wind = (state.time * 0.7).sin() * 8.0;
 
     for flake in state.flakes.iter_mut() {
@@ -1044,7 +1074,6 @@ fn render(state: &mut ViewState) {
     if !state.taskbar_asked {
         state.taskbar_asked = true;
         state.taskbar = query_taskbar_rect();
-        debug_line(&format!("taskbar direct query = {:?}", state.taskbar));
     }
     let dock = state.dock.or(state.taskbar);
     let dock_band = dock.filter(|[_, y, w, h]| *w > 20.0 && *h > 6.0 && *y > 0.0);
@@ -1313,14 +1342,30 @@ unsafe extern "C" fn create_view(
     // 宿主的事件循环（tao/wry）不会为插件创建的 HWND 分发 WM_TIMER，
     // 因此用后台线程驱动渲染；线程在 view 被销毁（从 map 移除）后自动退出。
     std::thread::spawn(move || loop {
-        std::thread::sleep(std::time::Duration::from_millis(66));
-        let ask = views().lock().ok().and_then(|map| map.get(&handle).map(|s| !s.dock_asked)).unwrap_or(false);
-        if ask {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        // Host calls happen OUTSIDE the views() lock: the host callback may need
+        // the UI thread, and the UI thread can block on views() (view_event /
+        // layout_view). Calling in-lock would deadlock the whole app.
+        let (ask_dock, ask_windows) = views()
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&handle).map(|s| (!s.dock_asked, s.window_request == 0 && s.time - s.window_asked > 2.0)))
+            .unwrap_or((false, false));
+        if ask_dock {
             let request = post_host_call(handle, "dock.rect", json!({}));
             if let Ok(mut map) = views().lock() {
                 if let Some(state) = map.get_mut(&handle) {
                     state.dock_asked = true;
                     state.dock_request = request;
+                }
+            }
+        }
+        if ask_windows {
+            let request = post_host_call(handle, "window.list", json!({}));
+            if let Ok(mut map) = views().lock() {
+                if let Some(state) = map.get_mut(&handle) {
+                    state.window_asked = state.time;
+                    state.window_request = request;
                 }
             }
         }
