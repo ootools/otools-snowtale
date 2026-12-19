@@ -20,6 +20,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::UI::Shell::{
     Shell_NotifyIconW, NOTIFYICONDATAW, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
+    SHAppBarMessage, APPBARDATA, ABM_GETTASKBARPOS, ABE_BOTTOM,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyWindow,
@@ -173,6 +174,8 @@ struct ViewState {
     flakes: Vec<Flake>,
     bank: Vec<f32>,
     dock: Option<[f32; 4]>,
+    taskbar: Option<[f32; 4]>,
+    taskbar_asked: bool,
     dock_bank: Vec<f32>,
     dock_request: u64,
     dock_asked: bool,
@@ -194,6 +197,22 @@ struct ViewState {
     last_tick: Instant,
 }
 
+/// Query the taskbar rect directly via Win32 so snow placement never depends
+/// on the host delivering `dock.rect`. Returns [x, y, width, height] in the
+/// overlay's own top-left coordinates (the wallpaper window sits at 0,0).
+fn query_taskbar_rect() -> Option<[f32; 4]> {
+    unsafe {
+        let mut data: APPBARDATA = std::mem::zeroed();
+        data.cbSize = std::mem::size_of::<APPBARDATA>() as u32;
+        if SHAppBarMessage(ABM_GETTASKBARPOS, &mut data) == 0 { return None; }
+        if data.uEdge != ABE_BOTTOM { return None; }
+        let rc = data.rc;
+        let w = (rc.right - rc.left) as f32;
+        let h = (rc.bottom - rc.top) as f32;
+        if w <= 20.0 || h <= 6.0 { return None; }
+        Some([rc.left as f32, rc.top as f32, w, h])
+    }
+}
 static VIEWS: OnceLock<Mutex<HashMap<ViewHandle, ViewState>>> = OnceLock::new();
 
 fn views() -> &'static Mutex<HashMap<ViewHandle, ViewState>> {
@@ -1022,7 +1041,12 @@ fn render(state: &mut ViewState) {
 
     // Two independent snow banks, like upstream/macOS: a full-width ground
     // bank at the screen bottom AND a Dock/taskbar bank on its top edge.
-    let dock = state.dock;
+    if !state.taskbar_asked {
+        state.taskbar_asked = true;
+        state.taskbar = query_taskbar_rect();
+        debug_line(&format!("taskbar direct query = {:?}", state.taskbar));
+    }
+    let dock = state.dock.or(state.taskbar);
     let dock_band = dock.filter(|[_, y, w, h]| *w > 20.0 && *h > 6.0 && *y > 0.0);
     let (band_left, band_right) = match dock_band {
         Some([x, _, w, _]) => (x, x + w),
@@ -1261,6 +1285,8 @@ unsafe extern "C" fn create_view(
         bank,
         dock_bank,
         dock: None,
+        taskbar: None,
+        taskbar_asked: false,
         dock_request: 0,
         dock_asked: false,
         time: 0.0,
