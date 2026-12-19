@@ -600,9 +600,9 @@ fn make_ball(size: u32) -> Tex {
             let edge = ((0.5 - dc) / 0.05).clamp(0.0, 1.0);
             let a = (255.0 * edge) as u8;
             let idx = (y as usize * size as usize + x as usize) * 4;
-            data[idx]     = ((1.0 - 0.16 * t) * a as f32) as u8;
-            data[idx + 1] = ((1.0 - 0.32 * t) * a as f32) as u8;
-            data[idx + 2] = ((1.0 - 0.40 * t) * a as f32) as u8;
+            data[idx]     = ((1.0 - 0.08 * t) * a as f32) as u8;
+            data[idx + 1] = ((1.0 - 0.07 * t) * a as f32) as u8;
+            data[idx + 2] = ((1.0 - 0.04 * t) * a as f32) as u8;
             data[idx + 3] = a;
         }
     }
@@ -759,24 +759,32 @@ fn draw_bank(bits: &mut [u8], width: u32, height: u32, bank: &[f32], origin_x: f
         let x = (origin_x + i as f32 * step).round() as i32;
         let top = (base_y - h).round() as i32;
         let bot = base_y.round() as i32;
+        let span = (bot - top).max(1) as f32;
+        // Body is warm off-white all the way down (macOS body.fillColor
+        // 1.0/0.985/0.955). Only a whisper of cool shading toward the base so
+        // the drift still reads as snow, never as a blue band.
         for y in top..bot {
             if y < 0 || y >= height as i32 { continue; }
-            let depth = y - top;
-            if depth <= 1 {
-                blend_pixel(bits, width, x, y, (255, 252, 246, 252));
-            } else if depth <= 4 {
-                blend_pixel(bits, width, x, y, (214, 224, 244, 240));
-            } else {
-                blend_pixel(bits, width, x, y, (168, 186, 224, 235));
+            let t = (y - top) as f32 / span;
+            let r = (255.0 - 10.0 * t) as u8;
+            let g = (252.0 - 6.0 * t) as u8;
+            let b = (247.0 - 2.0 * t) as u8;
+            blend_pixel(bits, width, x, y, (r, g, b, 250));
+        }
+        // Thin moonlit shadow at the very base, like macOS `shade` (a separate
+        // layer offset 1.5pt below the body, so only a sliver shows).
+        for y in (bot - 2).max(top)..bot {
+            if y >= 0 && y < height as i32 {
+                blend_pixel(bits, width, x, y, (206, 218, 240, 110));
             }
         }
+        // Golden additive rim on the lit top edge.
         if h > 0.6 && top >= 0 && top < height as i32 {
-            blend_add(bits, width, x, top, (255, 220, 140, 120));
-            if top + 1 < height as i32 { blend_add(bits, width, x, top + 1, (255, 232, 170, 70)); }
+            blend_add(bits, width, x, top, (255, 222, 150, 110));
+            if top + 1 < height as i32 { blend_add(bits, width, x, top + 1, (255, 232, 180, 60)); }
         }
     }
 }
-
 fn draw_garland(bits: &mut [u8], width: u32, height: u32, left: f32, right: f32, base_y: f32, time: f32) {
     if right - left < 60.0 { return; }
     let t = textures();
