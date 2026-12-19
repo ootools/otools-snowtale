@@ -106,6 +106,7 @@ struct Flake {
     radius: f32,
     speed: f32,
     drift: f32,
+    depth: f32,
 }
 
 struct ViewState {
@@ -353,6 +354,7 @@ fn seed_flakes(count: usize, width: u32, height: u32) -> Vec<Flake> {
                 radius: 1.0 + ((i * 7) % 23) as f32 / 10.0,
                 speed: 18.0 + ((i * 13) % 60) as f32,
                 drift: -12.0 + ((i * 17) % 24) as f32,
+                depth: 0.35 + ((i * 29) % 100) as f32 / 100.0 * 0.65,
             }
         })
         .collect()
@@ -458,6 +460,7 @@ fn draw_garland(bits: &mut [u8], width: u32, height: u32, left: f32, right: f32,
             let by = base_y + (t * 3.14159).sin() * 9.0 + 3.0;
             let twinkle = ((time * 2.2 + (swag * 5 + bulb) as f32 * 0.9).sin() + 1.0) * 0.5;
             let c = colors[(swag + bulb) % colors.len()];
+            draw_ellipse(bits, width, height, bx, by, 6.0 + twinkle, 6.0 + twinkle, (c.0, c.1, c.2, 45));
             draw_ellipse(bits, width, height, bx, by, 3.0 + twinkle, 3.0 + twinkle, (c.0, c.1, c.2, 220));
         }
     }
@@ -470,6 +473,9 @@ fn draw_snowman(bits: &mut [u8], width: u32, height: u32, cx: f32, base_y: f32, 
     let dark = (40, 44, 52, 240);
     draw_ellipse(bits, width, height, cx, y - 9.0, 12.0, 11.0, white);
     draw_ellipse(bits, width, height, cx, y - 25.0, 8.0, 8.0, white);
+    draw_rect(bits, width, height, cx as i32 - 9, (y - 33.0) as i32, 18, 3, dark);
+    draw_rect(bits, width, height, cx as i32 - 6, (y - 41.0) as i32, 12, 9, dark);
+    draw_line(bits, width, height, cx - 7.0, y - 18.0, cx + 7.0, y - 18.0, 3.0, (190, 35, 50, 235));
     draw_ellipse(bits, width, height, cx - 3.0, y - 27.0, 1.3, 1.3, dark);
     draw_ellipse(bits, width, height, cx + 3.0, y - 27.0, 1.3, 1.3, dark);
     draw_ellipse(bits, width, height, cx, y - 19.0, 1.2, 1.2, dark);
@@ -615,8 +621,8 @@ fn render(state: &mut ViewState) {
     let wind = (state.time * 0.7).sin() * 8.0;
 
     for flake in state.flakes.iter_mut() {
-        flake.y += flake.speed * dt;
-        flake.x += (flake.drift + wind) * dt;
+        flake.y += flake.speed * flake.depth * dt;
+        flake.x += (flake.drift + wind) * flake.depth * dt;
         if flake.y > state.height as f32 + 4.0 {
             flake.y = -4.0;
             flake.x = (flake.x + state.width as f32) % state.width as f32;
@@ -631,7 +637,7 @@ fn render(state: &mut ViewState) {
             flake.x >= x && flake.x <= x + w && flake.y >= y && flake.y <= y + h
         });
         if !occluded {
-            draw_disk(bits, state.width, state.height, flake.x, flake.y, flake.radius, 210);
+            draw_disk(bits, state.width, state.height, flake.x, flake.y, flake.radius * flake.depth, (150.0 + 105.0 * flake.depth) as u8);
         }
     }
 
