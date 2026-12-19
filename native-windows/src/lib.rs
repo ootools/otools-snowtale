@@ -421,7 +421,7 @@ fn seed_bank(width: u32, depth: f32) -> Vec<f32> {
         .map(|x| {
             let fx = x as f32;
             let wave = (fx / 130.0).sin() * 0.5 + (fx / 47.0).sin() * 0.3 + (fx / 19.0).sin() * 0.2;
-            (5.0 + wave * 4.0).clamp(1.0, depth).max(2.0)
+            (12.0 + wave * 7.0).clamp(2.0, depth).max(3.0)
         })
         .collect()
 }
@@ -467,7 +467,7 @@ fn draw_bank(bits: &mut [u8], width: u32, height: u32, bank: &[f32], origin_x: f
         let x = (origin_x + i as f32 * step) as i32;
         for y in (base_y - *value) as i32..=base_y as i32 {
             if y >= 0 && y < height as i32 {
-                blend_pixel(bits, width, x, y, (250, 250, 255, 235));
+                blend_pixel(bits, width, x, y, (252, 252, 255, 248));
             }
         }
     }
@@ -683,14 +683,12 @@ fn play_impact() {
     }
 }
 fn debug_line(message: &str) {
-    let path = std::env::var("SNOWTALE_DEBUG_LOG").unwrap_or_else(|_| {
-        std::env::var("TEMP")
-            .map(|temp| format!("{temp}/snowtale-native.log"))
-            .unwrap_or_else(|_| "C:/Windows/Temp/snowtale-native.log".into())
-    });
-    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        use std::io::Write;
-        let _ = writeln!(file, "{}", message);
+    // Opt-in only: no per-frame disk I/O unless explicitly enabled.
+    if let Ok(path) = std::env::var("SNOWTALE_DEBUG_LOG") {
+        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            use std::io::Write;
+            let _ = writeln!(file, "{}", message);
+        }
     }
 }
 fn render(state: &mut ViewState) {
@@ -749,7 +747,7 @@ fn render(state: &mut ViewState) {
     if let Some([_, _, w, _]) = dock_band {
         let bank_w = w.round().max(1.0) as usize;
         if state.dock_bank.len() != bank_w {
-            state.dock_bank = vec![0.0; bank_w];
+            state.dock_bank = seed_bank(bank_w as u32, 26.0);
         }
     }
     let ground_len = state.bank.len().max(1);
@@ -757,18 +755,22 @@ fn render(state: &mut ViewState) {
     for flake in state.flakes.iter() {
         let gx = ((flake.x / state.width as f32) * ground_len as f32) as usize;
         if let Some(value) = state.bank.get_mut(gx.min(ground_len - 1)) {
-            *value = (*value + 0.04).min(26.0);
+            *value = (*value + 0.12).min(34.0);
         }
         if let Some([dx, _, dw, _]) = dock_band {
             if flake.x >= dx && flake.x <= dx + dw {
                 let d = (((flake.x - dx) / dw) * dock_len as f32) as usize;
                 if let Some(value) = state.dock_bank.get_mut(d.min(dock_len - 1)) {
-                    *value = (*value + 0.04).min(26.0);
+                    *value = (*value + 0.12).min(34.0);
                 }
             }
         }
     }
-    draw_bank(bits, state.width, state.height, &state.bank, 0.0, state.width as f32, state.height as f32 - 2.0);
+    // The full-width ground bank rests on top of the taskbar edge when a
+    // bottom taskbar is present (otherwise it would be hidden behind it),
+    // exactly like macOS where the ground bank sits along the screen bottom.
+    let ground_base = if let Some([_, dy, _, _]) = dock_band { dy + 2.0 } else { state.height as f32 - 2.0 };
+    draw_bank(bits, state.width, state.height, &state.bank, 0.0, state.width as f32, ground_base);
     if let Some([dx, dy, dw, _]) = dock_band {
         draw_bank(bits, state.width, state.height, &state.dock_bank, dx, dw, dy + 2.0);
     }
@@ -850,7 +852,7 @@ fn render(state: &mut ViewState) {
 
     // macOS: garland spans the top edge (size.height - 26, SpriteKit origin at
     // bottom-left => near top of screen). Snowman sits on the ground bank.
-    let ground_base_y = state.height as f32 - 2.0;
+    let ground_base_y = dock_band.map(|[_, dy, _, _]| dy + 2.0).unwrap_or(state.height as f32 - 2.0);
     draw_garland(bits, state.width, state.height, 22.0, state.width as f32 - 22.0, 10.0, state.time);
     draw_snowman(bits, state.width, state.height, (band_left + band_right) * 0.5, ground_base_y - 3.0, state.time);
     state.sleigh_x += 92.0 * dt;
@@ -882,9 +884,7 @@ fn render(state: &mut ViewState) {
         draw_line(bits, view_width, view_height, gift.x - 4.0, gift.y, gift.x + 4.0, gift.y, 1.2, (255, 235, 180, 235));
         draw_line(bits, view_width, view_height, gift.x, gift.y - 4.0, gift.x, gift.y + 4.0, 1.2, (255, 235, 180, 235));
     }
-    state.gifts.retain(|gift| gift.y < view_height as f32 + 20.0);
-
-    unsafe {
+    state.gifts.retain(|gift| gift.y < view_height as f32 + 20.0);    unsafe {
         let size = SIZE {
             cx: state.width as i32,
             cy: state.height as i32,
@@ -896,7 +896,7 @@ fn render(state: &mut ViewState) {
             SourceConstantAlpha: 255,
             AlphaFormat: 1,   // AC_SRC_ALPHA
         };
-        let ulw = UpdateLayeredWindow(
+        let _ulw = UpdateLayeredWindow(
             state.hwnd as HWND,
             std::ptr::null_mut(),
             std::ptr::null(),
@@ -907,7 +907,6 @@ fn render(state: &mut ViewState) {
             &blend,
             ULW_ALPHA,
         );
-        debug_line(&format!("ULW result={ulw}"));
     }
 }
 
@@ -1001,7 +1000,7 @@ unsafe extern "C" fn create_view(
     // 宿主的事件循环（tao/wry）不会为插件创建的 HWND 分发 WM_TIMER，
     // 因此用后台线程驱动渲染；线程在 view 被销毁（从 map 移除）后自动退出。
     std::thread::spawn(move || loop {
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::thread::sleep(std::time::Duration::from_millis(66));
         let ask = views().lock().ok().and_then(|map| map.get(&handle).map(|s| !s.dock_asked)).unwrap_or(false);
         if ask {
             let request = post_host_call(handle, "dock.rect", json!({}));
