@@ -64,10 +64,16 @@ pub extern "C" fn otools_plugin_invoke(input: *const u8, len: usize, out_len: *m
         let value = match method {
             "ping" | "__otools_shutdown__" | "__otools_probe__" => json!({"ok": true, "data": "pong"}),
             "stats" => json!({"ok": true, "data": {}}),
-            "settings" => json!({"ok": true, "data": {"enabled": true}}),
-            "configure" | "setLocalPaths" | "trigger" | "resetSettings" | "musicAction" | "openSettings" => {
-                json!({"ok": true, "data": {}})
+            "settings" => json!({"ok": true, "data": settings_snapshot()}),
+            "configure" => {
+                let patch = request.get("payload").cloned().unwrap_or(json!({}));
+                match settings_apply(&patch) {
+                    Ok(snapshot) => json!({"ok": true, "data": snapshot}),
+                    Err(error) => json!({"ok": false, "error": error}),
+                }
             }
+            "resetSettings" => json!({"ok": true, "data": settings_reset()}),
+            "trigger" | "setLocalPaths" | "musicAction" | "openSettings" => json!({"ok": true, "data": {}}),
             "music" => json!({"ok": true, "data": {"tracks": [], "playing": false}}),
             _ => json!({"ok": false, "error": "unknownMethod"}),
         };
@@ -212,6 +218,150 @@ fn query_taskbar_rect() -> Option<[f32; 4]> {
         if w <= 20.0 || h <= 6.0 { return None; }
         Some([rc.left as f32, rc.top as f32, w, h])
     }
+}
+// ---------------------------------------------------------------------------
+// Settings store: defaults mirror macOS SnowSettings, patches are validated
+// against the same ranges, and the whole snapshot is persisted as JSON next to
+// the DLL so changes survive restarts (the panel only holds a transient copy).
+// ---------------------------------------------------------------------------
+
+fn settings_defaults() -> Value {
+    json!({
+        "flakes": 340, "wind": 0.0, "accumulation": true, "alpha": 1.0,
+        "clickThrough": true, "alwaysOnTop": true, "follow": "none",
+        "spaceBehavior": "desktop", "dockScene": true, "buddies": true,
+        "garlands": true, "garlandPreset": 0, "flyingSleigh": true,
+        "snowmen": true, "snowballFight": true, "snowplow": true,
+        "windowTopSnow": false, "windowGarlands": false,
+        "interactiveSnowballs": true, "impactSound": false,
+        "flakeSize": 1.0, "driftDepth": 24, "buddyCounts": [1, 1, 1, 1, 1, 1],
+        "treeEnabled": true, "treePlacement": 0, "plowStyle": 0,
+        "plowSpeed": 1.0, "garlandTwinkle": 0.45, "reindeerInterval": 60,
+        "santaWithReindeer": true, "saveBattery": false
+    })
+}
+
+fn settings_path() -> PathBuf {
+    // Keep the file next to the DLL so it travels with the installed plugin.
+    unsafe {
+        let mut buf = [0u16; 512];
+        let n = GetModuleFileNameW(std::ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32);
+        if n > 0 {
+            let s = String::from_utf16_lossy(&buf[..n as usize]);
+            if let Some(dir) = std::path::Path::new(&s).parent() {
+                return dir.join("snowtale-settings.json");
+            }
+        }
+    }
+    std::env::temp_dir().join("snowtale-settings.json")
+}
+
+static SETTINGS: OnceLock<Mutex<Value>> = OnceLock::new();
+
+fn settings() -> &'static Mutex<Value> {
+    SETTINGS.get_or_init(|| {
+        let mut merged = settings_defaults();
+        if let Ok(text) = std::fs::read_to_string(settings_path()) {
+            if let Ok(Value::Object(saved)) = serde_json::from_str::<Value>(&text) {
+                if let Value::Object(base) = &mut merged {
+                    for (k, v) in saved { if base.contains_key(&k) { base.insert(k, v); } }
+                }
+            }
+        }
+        Mutex::new(merged)
+    })
+}
+
+fn settings_save(value: &Value) {
+    if let Ok(text) = serde_json::to_string_pretty(value) {
+        let _ = std::fs::write(settings_path(), text);
+    }
+}
+
+fn settings_snapshot() -> Value {
+    settings().lock().map(|g| g.clone()).unwrap_or_else(|_| settings_defaults())
+}
+
+
+fn validate_patch(patch: &Value) -> Result<Value, String> {
+    let obj = patch.as_object().ok_or("invalidConfiguration")?;
+    let allowed = settings_defaults();
+    let allowed = allowed.as_object().ok_or("invalidConfiguration")?;
+    for key in obj.keys() {
+        if !allowed.contains_key(key) { return Err("invalidConfiguration".into()); }
+    }
+    let mut out = serde_json::Map::new();
+    for (key, raw) in obj {
+        let default = &allowed[key];
+        let v = match (default, raw) {
+            (Value::Bool(_), Value::Bool(b)) => json!(b),
+            (Value::Number(_), Value::Number(n)) => {
+                let f = n.as_f64().ok_or("invalidConfiguration")?;
+                if !f.is_finite() { return Err("invalidConfiguration".into()); }
+                json!(f)
+            }
+            (Value::String(_), Value::String(s)) => json!(s),
+            (Value::Array(_), Value::Array(a)) => {
+                if a.len() != 6 { return Err("invalidBuddyCounts".into()); }
+                let mut sum = 0i64;
+                for item in a {
+                    let n = item.as_f64().ok_or("invalidBuddyCounts")?;
+                    if !n.is_finite() || n.fract() != 0.0 || !(0.0..=3.0).contains(&n) {
+                        return Err("invalidBuddyCounts".into());
+                    }
+                    sum += n as i64;
+                }
+                if sum > 14 { return Err("invalidBuddyCounts".into()); }
+                json!(a.iter().map(|i| json!(i.as_f64().unwrap_or(0.0) as i64)).collect::<Vec<_>>())
+            }
+            _ => return Err("invalidConfiguration".into()),
+        };
+        out.insert(key.clone(), v);
+    }
+    // Range checks mirroring SnowSettings.apply.
+    let range = |k: &str, lo: f64, hi: f64| -> Result<(), String> {
+        if let Some(v) = out.get(k).and_then(Value::as_f64) {
+            if v < lo || v > hi { return Err(format!("invalid{}", k)); }
+        }
+        Ok(())
+    };
+    range("flakes", 40.0, 950.0)?;
+    range("wind", -1.0, 1.0)?;
+    range("alpha", 0.05, 1.0)?;
+    range("flakeSize", 0.55, 1.65)?;
+    range("driftDepth", 10.0, 48.0)?;
+    range("garlandPreset", 0.0, 3.0)?;
+    range("treePlacement", 0.0, 2.0)?;
+    range("plowStyle", 0.0, 3.0)?;
+    range("plowSpeed", 0.5, 2.2)?;
+    range("garlandTwinkle", 0.0, 1.0)?;
+    range("reindeerInterval", 60.0, 1800.0)?;
+    if let Some(Value::String(s)) = out.get("follow") {
+        if !matches!(s.as_str(), "none" | "dock" | "frontmost") { return Err("invalidFollowTarget".into()); }
+    }
+    if let Some(Value::String(s)) = out.get("spaceBehavior") {
+        if !matches!(s.as_str(), "desktop" | "all") { return Err("invalidSpaceBehavior".into()); }
+    }
+    Ok(Value::Object(out))
+}
+
+fn settings_apply(patch: &Value) -> Result<Value, String> {
+    let validated = validate_patch(patch)?;
+    let mut guard = settings().lock().map_err(|_| "settingsLockFailed".to_string())?;
+    if let (Value::Object(base), Value::Object(next)) = (&mut *guard, &validated) {
+        for (k, v) in next { base.insert(k.clone(), v.clone()); }
+    }
+    let snapshot = guard.clone();
+    drop(guard);
+    settings_save(&snapshot);
+    Ok(snapshot)
+}
+
+fn settings_reset() -> Value {
+    let defaults = settings_defaults();
+    if let Ok(mut guard) = settings().lock() { *guard = defaults.clone(); }
+    settings_save(&defaults);
+    defaults
 }
 static VIEWS: OnceLock<Mutex<HashMap<ViewHandle, ViewState>>> = OnceLock::new();
 
@@ -920,6 +1070,201 @@ fn draw_sleigh(bits: &mut [u8], width: u32, height: u32, x: f32, y: f32, time: f
         draw_reindeer(bits, width, height, dx, dy, i == 3);
     }
 }
+// ---------------------------------------------------------------------------
+// Desktop buddies (macOS SnowBuddyCast): six kinds strolling along the snow
+// bank, bobbing as they walk. Simplified silhouettes, same palette.
+// ---------------------------------------------------------------------------
+
+fn draw_buddy(bits: &mut [u8], w: u32, h: u32, kind: usize, x: f32, y: f32, time: f32) {
+    let red = (224, 41, 56, 245);
+    let green = (41, 158, 87, 245);
+    let gold = (250, 204, 66, 245);
+    let dark = (31, 31, 31, 245);
+    let cheek = (255, 158, 179, 190);
+    let bob = (time * 5.2 + x * 0.05).sin().abs() * 2.4;
+    let by = y - bob;
+    match kind {
+        // puppy
+        0 => {
+            let fur = (250, 250, 250, 245);
+            let shade = (227, 235, 247, 245);
+            let ear = (237, 207, 173, 245);
+            draw_shaded_ellipse(bits, w, h, x - 12.0, by - 12.0, 4.5, 6.0, shade);
+            draw_shaded_ellipse(bits, w, h, x - 6.0, by - 3.0, 4.0, 2.6, shade);
+            draw_shaded_ellipse(bits, w, h, x + 6.0, by - 3.0, 4.0, 2.6, fur);
+            draw_shaded_ellipse(bits, w, h, x - 1.0, by - 10.0, 11.0, 8.5, fur);
+            draw_line(bits, w, h, x - 7.0, by - 17.0, x + 10.0, by - 17.0, 5.0, red);
+            draw_line(bits, w, h, x - 4.0, by - 16.0, x - 6.0, by - 11.0, 4.0, green);
+            draw_shaded_ellipse(bits, w, h, x - 7.5, by - 24.0, 3.8, 5.5, ear);
+            draw_shaded_ellipse(bits, w, h, x + 13.5, by - 24.0, 3.8, 5.5, ear);
+            draw_shaded_ellipse(bits, w, h, x + 3.0, by - 24.0, 11.0, 9.5, fur);
+            draw_cdisk(bits, w, h, x - 0.5, by - 22.2, 2.4, cheek);
+            draw_cdisk(bits, w, h, x + 11.5, by - 22.2, 2.4, cheek);
+            draw_cdisk(bits, w, h, x + 0.2, by - 25.5, 1.5, dark);
+            draw_cdisk(bits, w, h, x + 6.8, by - 25.5, 1.5, dark);
+            draw_cdisk(bits, w, h, x + 4.0, by - 23.4, 1.7, dark);
+            draw_shaded_ellipse(bits, w, h, x + 2.0, by - 35.0, 6.5, 5.0, red);
+            draw_line(bits, w, h, x - 5.0, by - 32.0, x + 9.0, by - 32.0, 4.5, fur);
+            draw_cdisk(bits, w, h, x + 2.0, by - 40.0, 3.2, fur);
+        }
+        // penguin
+        1 => {
+            let navy = (36, 54, 92, 245);
+            let white = (252, 252, 252, 245);
+            let orange = (250, 148, 36, 245);
+            draw_shaded_ellipse(bits, w, h, x - 4.0, by - 2.0, 4.0, 2.0, orange);
+            draw_shaded_ellipse(bits, w, h, x + 6.0, by - 2.0, 4.0, 2.0, orange);
+            draw_shaded_ellipse(bits, w, h, x, by - 15.0, 12.0, 13.0, navy);
+            draw_shaded_ellipse(bits, w, h, x + 2.0, by - 13.0, 8.0, 9.0, white);
+            let flap = (time * 6.0 + x * 0.03).sin() * 0.3;
+            draw_line(bits, w, h, x + 8.0, by - 17.0, x + 12.0 + flap * 6.0, by - 9.0, 5.0, navy);
+            draw_line(bits, w, h, x - 8.0, by - 22.0, x + 10.0, by - 22.0, 4.5, red);
+            draw_line(bits, w, h, x - 4.0, by - 21.0, x - 5.0, by - 16.0, 4.0, gold);
+            draw_shaded_ellipse(bits, w, h, x + 1.0, by - 29.0, 10.0, 9.0, navy);
+            draw_shaded_ellipse(bits, w, h, x + 3.5, by - 30.5, 7.5, 6.0, white);
+            draw_cdisk(bits, w, h, x - 0.5, by - 31.5, 2.1, cheek);
+            draw_cdisk(bits, w, h, x + 8.5, by - 31.5, 2.1, cheek);
+            draw_cdisk(bits, w, h, x + 1.5, by - 33.0, 1.4, dark);
+            draw_cdisk(bits, w, h, x + 7.5, by - 33.0, 1.4, dark);
+            draw_line(bits, w, h, x + 6.0, by - 30.8, x + 12.5, by - 31.6, 3.0, orange);
+            draw_cdisk(bits, w, h, x - 8.0, by - 30.0, 4.2, red);
+        }
+        // reindeer
+        2 => {
+            let caramel = (148, 87, 46, 245);
+            let cream = (237, 209, 168, 245);
+            let antler = (235, 199, 107, 245);
+            draw_cdisk(bits, w, h, x - 11.0, by - 13.0, 4.2, cream);
+            draw_shaded_ellipse(bits, w, h, x - 6.0, by - 3.0, 3.0, 3.3, dark);
+            draw_shaded_ellipse(bits, w, h, x + 6.0, by - 3.0, 3.0, 3.3, dark);
+            draw_shaded_ellipse(bits, w, h, x - 1.0, by - 11.0, 11.5, 8.5, caramel);
+            draw_shaded_ellipse(bits, w, h, x + 1.0, by - 9.0, 6.5, 4.5, cream);
+            draw_line(bits, w, h, x - 7.0, by - 18.0, x + 9.0, by - 18.0, 4.5, red);
+            draw_shaded_ellipse(bits, w, h, x + 6.0, by - 23.0, 8.5, 7.5, caramel);
+            draw_shaded_ellipse(bits, w, h, x + 9.5, by - 21.5, 4.5, 3.5, cream);
+            draw_line(bits, w, h, x + 2.0, by - 29.0, x - 1.0, by - 38.0, 2.2, antler);
+            draw_line(bits, w, h, x - 1.0, by - 38.0, x - 6.0, by - 35.0, 2.0, antler);
+            draw_line(bits, w, h, x + 8.0, by - 29.0, x + 11.0, by - 38.0, 2.2, antler);
+            draw_line(bits, w, h, x + 11.0, by - 38.0, x + 16.0, by - 35.0, 2.0, antler);
+            draw_cdisk(bits, w, h, x + 5.0, by - 24.5, 1.4, dark);
+            draw_cdisk(bits, w, h, x + 13.0, by - 21.0, 2.0, (255, 58, 58, 245));
+        }
+        // gingerbread
+        3 => {
+            let cookie = (176, 108, 58, 245);
+            let icing = (250, 250, 250, 245);
+            draw_shaded_ellipse(bits, w, h, x - 5.0, by - 3.0, 3.2, 4.0, cookie);
+            draw_shaded_ellipse(bits, w, h, x + 5.0, by - 3.0, 3.2, 4.0, cookie);
+            draw_shaded_ellipse(bits, w, h, x - 11.0, by - 14.0, 4.5, 3.0, cookie);
+            draw_shaded_ellipse(bits, w, h, x + 11.0, by - 14.0, 4.5, 3.0, cookie);
+            draw_shaded_ellipse(bits, w, h, x, by - 13.0, 7.5, 8.5, cookie);
+            draw_shaded_ellipse(bits, w, h, x, by - 26.0, 8.0, 7.5, cookie);
+            draw_cdisk(bits, w, h, x - 3.0, by - 27.0, 1.3, dark);
+            draw_cdisk(bits, w, h, x + 3.0, by - 27.0, 1.3, dark);
+            draw_line(bits, w, h, x - 3.0, by - 23.0, x + 3.0, by - 23.0, 1.6, icing);
+            draw_cdisk(bits, w, h, x, by - 15.0, 1.6, red);
+            draw_cdisk(bits, w, h, x, by - 10.0, 1.6, green);
+            draw_line(bits, w, h, x - 6.0, by - 19.0, x + 6.0, by - 19.0, 2.0, icing);
+        }
+        // polar bear
+        4 => {
+            let fur = (248, 250, 253, 245);
+            let shade = (222, 231, 244, 245);
+            draw_shaded_ellipse(bits, w, h, x - 7.0, by - 3.0, 4.2, 3.4, shade);
+            draw_shaded_ellipse(bits, w, h, x + 7.0, by - 3.0, 4.2, 3.4, fur);
+            draw_shaded_ellipse(bits, w, h, x - 1.0, by - 12.0, 12.5, 10.0, fur);
+            draw_cdisk(bits, w, h, x - 7.5, by - 33.0, 3.6, fur);
+            draw_cdisk(bits, w, h, x + 7.5, by - 33.0, 3.6, fur);
+            draw_shaded_ellipse(bits, w, h, x + 1.0, by - 26.0, 10.5, 9.0, fur);
+            draw_shaded_ellipse(bits, w, h, x + 4.5, by - 23.5, 5.0, 3.8, shade);
+            draw_cdisk(bits, w, h, x + 5.0, by - 23.0, 1.7, dark);
+            draw_cdisk(bits, w, h, x - 2.0, by - 28.0, 1.4, dark);
+            draw_cdisk(bits, w, h, x + 6.0, by - 28.0, 1.4, dark);
+            draw_line(bits, w, h, x - 8.0, by - 18.0, x + 10.0, by - 18.0, 4.5, red);
+        }
+        // elf
+        _ => {
+            let green2 = (52, 158, 92, 245);
+            let skin = (244, 205, 172, 245);
+            draw_shaded_ellipse(bits, w, h, x - 4.5, by - 2.5, 3.4, 2.8, dark);
+            draw_shaded_ellipse(bits, w, h, x + 4.5, by - 2.5, 3.4, 2.8, dark);
+            draw_shaded_ellipse(bits, w, h, x, by - 12.0, 8.0, 9.5, green2);
+            draw_line(bits, w, h, x - 7.0, by - 10.0, x + 7.0, by - 10.0, 2.2, gold);
+            draw_shaded_ellipse(bits, w, h, x + 1.0, by - 25.0, 8.5, 8.0, skin);
+            draw_shaded_ellipse(bits, w, h, x - 6.5, by - 25.0, 2.6, 4.0, skin);
+            draw_shaded_ellipse(bits, w, h, x + 8.5, by - 25.0, 2.6, 4.0, skin);
+            draw_cdisk(bits, w, h, x - 2.0, by - 26.0, 1.4, dark);
+            draw_cdisk(bits, w, h, x + 4.5, by - 26.0, 1.4, dark);
+            draw_cdisk(bits, w, h, x - 3.5, by - 23.0, 2.2, cheek);
+            draw_cdisk(bits, w, h, x + 6.0, by - 23.0, 2.2, cheek);
+            draw_shaded_ellipse(bits, w, h, x + 1.0, by - 35.0, 8.0, 5.5, green2);
+            draw_line(bits, w, h, x - 6.0, by - 32.0, x + 8.0, by - 32.0, 3.6, red);
+            draw_cdisk(bits, w, h, x + 8.5, by - 40.0, 2.6, gold);
+        }
+    }
+}
+
+fn draw_buddies(bits: &mut [u8], state: &mut ViewState, ground_base_y: f32) {
+    let cfg = settings_snapshot();
+    let counts: Vec<i64> = cfg.get("buddyCounts")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().map(|v| v.as_i64().unwrap_or(0)).collect())
+        .unwrap_or_else(|| vec![1, 1, 1, 1, 1, 1]);
+    let mut slot = 0u32;
+    for (kind, &n) in counts.iter().enumerate() {
+        for i in 0..n.max(0) {
+            // Stagger buddies along the bank so they never overlap.
+            let phase = slot as f32 * 1.37;
+            let span = state.width as f32 - 120.0;
+            let raw = (slot as f32 * 0.173 + phase * 0.05) % 1.0;
+            let x = 60.0 + raw * span;
+            let walk = (state.time * 0.35 + phase).sin() * 26.0;
+            let bx = (x + walk).clamp(30.0, state.width as f32 - 30.0);
+            let surface = snow_surface(bx, state.width, state.height, state.dock.or(state.taskbar), &state.bank, &state.dock_bank);
+            let _ = i;
+            draw_buddy(bits, state.width, state.height, kind, bx, surface, state.time);
+            slot += 1;
+        }
+    }
+}
+
+/// Snowplow (macOS SnowPlowRun): sweeps across the bank flattening snow.
+fn draw_plow(bits: &mut [u8], state: &mut ViewState, ground_base_y: f32) {
+    let cfg = settings_snapshot();
+    let speed = cfg.get("plowSpeed").and_then(Value::as_f64).unwrap_or(1.0) as f32;
+    let style = cfg.get("plowStyle").and_then(Value::as_i64).unwrap_or(0);
+    let body = match style {
+        1 => (238, 150, 44, 245),
+        2 => (58, 130, 196, 245),
+        3 => (86, 170, 110, 245),
+        _ => (214, 52, 60, 245),
+    };
+    let x = ((state.time * 42.0 * speed) % (state.width as f32 + 160.0)) - 80.0;
+    // Flatten the bank under the blade so the pass is visible.
+    let blade_x = x + 22.0;
+    let ground_len = state.bank.len().max(1);
+    let idx = ((blade_x / state.width as f32) * ground_len as f32) as usize;
+    for k in idx.saturating_sub(6)..(idx + 6).min(ground_len) {
+        if let Some(v) = state.bank.get_mut(k) { *v = (*v * 0.55).max(1.0); }
+    }
+    let y = ground_base_y;
+    let t = textures();
+    // blade
+    draw_shaded_ellipse(bits, state.width, state.height, x + 20.0, y - 7.0, 7.0, 9.0, (206, 210, 220, 245));
+    draw_line(bits, state.width, state.height, x + 16.0, y - 15.0, x + 24.0, y - 1.0, 3.0, (250, 190, 66, 245));
+    // chassis + cab
+    draw_shaded_ellipse(bits, state.width, state.height, x, y - 8.0, 17.0, 8.5, body);
+    draw_shaded_ellipse(bits, state.width, state.height, x - 4.0, y - 19.0, 10.0, 8.0, body);
+    draw_shaded_ellipse(bits, state.width, state.height, x - 2.0, y - 20.0, 6.0, 5.0, (200, 228, 246, 235));
+    // beacon
+    blit_tex(bits, state.width, state.height, &t.glow, x - 4.0, y - 29.0, 14.0, 0.55, true, [1.0, 0.75, 0.25]);
+    draw_cdisk(bits, state.width, state.height, x - 4.0, y - 28.0, 2.4, (255, 196, 60, 250));
+    // wheels
+    draw_cdisk(bits, state.width, state.height, x - 10.0, y - 3.0, 5.0, (34, 36, 42, 250));
+    draw_cdisk(bits, state.width, state.height, x + 8.0, y - 3.0, 5.0, (34, 36, 42, 250));
+    draw_cdisk(bits, state.width, state.height, x - 10.0, y - 3.0, 2.0, (190, 196, 206, 250));
+    draw_cdisk(bits, state.width, state.height, x + 8.0, y - 3.0, 2.0, (190, 196, 206, 250));
+}
 fn draw_backdrop(bits: &mut [u8], width: u32, height: u32, time: f32) {
     let t = textures();
     let mx = width as f32 * 0.78;
@@ -1050,7 +1395,16 @@ fn render(state: &mut ViewState) {
     let dt = now.duration_since(state.last_tick).as_secs_f32().min(0.05);
     state.last_tick = now;
     state.time += dt;
-    let wind = (state.time * 0.7).sin() * 8.0;
+
+    // Settings are read once per frame; the panel patches them live.
+    let cfg = settings_snapshot();
+    let cfg_f = |k: &str, d: f64| cfg.get(k).and_then(Value::as_f64).unwrap_or(d);
+    let cfg_b = |k: &str, d: bool| cfg.get(k).and_then(Value::as_bool).unwrap_or(d);
+    let flake_size = cfg_f("flakeSize", 1.0) as f32;
+    let wind_bias = cfg_f("wind", 0.0) as f32;
+    let drift_depth = cfg_f("driftDepth", 24.0) as f32;
+    let accumulating = cfg_b("accumulation", true);
+    let wind = (state.time * 0.7).sin() * 8.0 + wind_bias * 60.0;
 
     for flake in state.flakes.iter_mut() {
         flake.y += flake.speed * flake.depth * dt;
@@ -1071,7 +1425,7 @@ fn render(state: &mut ViewState) {
         if !occluded {
             let t = textures();
             let tex = if flake.layer == 2 { &t.crystal } else { &t.soft };
-            let size = flake.radius * flake.depth * 5.0;
+            let size = flake.radius * flake.depth * 5.0 * flake_size;
             let alpha = (0.42 + 0.55 * flake.depth) as f32;
             blit_tex(bits, state.width, state.height, tex, flake.x, flake.y, size, alpha, false, [1.0, 1.0, 1.0]);
         }
@@ -1103,13 +1457,13 @@ fn render(state: &mut ViewState) {
     for flake in state.flakes.iter() {
         let gx = ((flake.x / state.width as f32) * ground_len as f32) as usize;
         if let Some(value) = state.bank.get_mut(gx.min(ground_len - 1)) {
-            *value = (*value + 0.12).min(34.0);
+            if accumulating { *value = (*value + 0.12).min(drift_depth.max(8.0)); }
         }
         if let Some([dx, _, dw, _]) = dock_band {
             if flake.x >= dx && flake.x <= dx + dw {
                 let d = (((flake.x - dx) / dw) * dock_len as f32) as usize;
                 if let Some(value) = state.dock_bank.get_mut(d.min(dock_len - 1)) {
-                    *value = (*value + 0.12).min(34.0);
+                    if accumulating { *value = (*value + 0.12).min(drift_depth.max(8.0)); }
                 }
             }
         }
@@ -1201,16 +1555,28 @@ fn render(state: &mut ViewState) {
     // macOS: garland spans the top edge (size.height - 26, SpriteKit origin at
     // bottom-left => near top of screen). Snowman sits on the ground bank.
     let ground_base_y = dock_band.map(|[_, dy, _, _]| dy + 2.0).unwrap_or(state.height as f32 - 2.0);
-    draw_garland(bits, state.width, state.height, 22.0, state.width as f32 - 22.0, 10.0, state.time);
-    draw_snowman(bits, state.width, state.height, (band_left + band_right) * 0.5, ground_base_y - 3.0, state.time);
+    if cfg_b("garlands", true) {
+        draw_garland(bits, state.width, state.height, 22.0, state.width as f32 - 22.0, 10.0, state.time);
+    }
+    if cfg_b("snowmen", true) {
+        draw_snowman(bits, state.width, state.height, (band_left + band_right) * 0.5, ground_base_y - 3.0, state.time);
+    }
+    if cfg_b("buddies", true) {
+        draw_buddies(bits, state, ground_base_y);
+    }
+    if cfg_b("snowplow", true) {
+        draw_plow(bits, state, ground_base_y);
+    }
     state.sleigh_x += 92.0 * dt;
-    if state.sleigh_x > state.width as f32 + 180.0 {
-        state.sleigh_x = -180.0;
+    if state.sleigh_x > state.width as f32 + 260.0 {
+        state.sleigh_x = -260.0;
     }
     // macOS: sleigh rig is at size.height * 0.80 (SpriteKit bottom-left origin)
     // => 20% down from the top in our top-left DIB coordinates.
     let sleigh_y = state.height as f32 * 0.20 + (state.time * 1.1).sin() * 7.0;
-    draw_sleigh(bits, state.width, state.height, state.sleigh_x, sleigh_y, state.time);
+    if cfg_b("flyingSleigh", true) {
+        draw_sleigh(bits, state.width, state.height, state.sleigh_x, sleigh_y, state.time);
+    }
 
     state.gift_timer += dt;
     if state.gift_timer >= 1.4 && state.sleigh_x > 0.0 && state.sleigh_x < state.width as f32 {
