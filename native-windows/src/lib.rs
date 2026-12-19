@@ -24,10 +24,10 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    KillTimer, PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetWindowLongPtrW,
+    RegisterClassExW, SetForegroundWindow, SetWindowLongPtrW,
     ShowWindow, TrackPopupMenu, UpdateLayeredWindow, WNDCLASSEXW, GWLP_USERDATA,
     MF_STRING, SW_SHOW, TPM_RIGHTBUTTON, ULW_ALPHA, GetWindowLongPtrW, GetCursorPos, GWL_EXSTYLE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_RBUTTONUP, WM_TIMER, WM_USER, WS_EX_LAYERED,
+    WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_RBUTTONUP, WM_TIMER, WM_USER, WS_EX_LAYERED, IsWindow, SW_HIDE,
     WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
@@ -396,10 +396,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             0
         }
-        WM_DESTROY => {
-            PostQuitMessage(0);
-            0
-        }
+        WM_DESTROY => 0,
         WM_CLOSE => {
             DestroyWindow(hwnd);
             0
@@ -1204,7 +1201,7 @@ fn draw_buddy(bits: &mut [u8], w: u32, h: u32, kind: usize, x: f32, y: f32, time
     }
 }
 
-fn draw_buddies(bits: &mut [u8], state: &mut ViewState, ground_base_y: f32) {
+fn draw_buddies(bits: &mut [u8], state: &mut ViewState, _ground_base_y: f32) {
     let cfg = settings_snapshot();
     let counts: Vec<i64> = cfg.get("buddyCounts")
         .and_then(Value::as_array)
@@ -1743,7 +1740,7 @@ unsafe extern "C" fn create_view(
                 }
             }
         }
-        let Ok(mut map) = views().lock() else { continue };
+        let mut map = match views().lock() { Ok(g) => g, Err(e) => e.into_inner() };
         let Some(state) = map.get_mut(&handle) else { break };
         render(state);
     });
@@ -1769,7 +1766,12 @@ unsafe extern "C" fn create_view(
 }
 
 unsafe extern "C" fn destroy_view(handle: ViewHandle) {
-    let state = views().lock().ok().and_then(|mut map| map.remove(&handle));
+    // Poison-tolerant: a panic in the render thread must never block teardown,
+    // otherwise the overlay stays frozen on screen forever.
+    let state = {
+        let mut map = match views().lock() { Ok(g) => g, Err(e) => e.into_inner() };
+        map.remove(&handle)
+    };
     if let Some(state) = state {
         if state.tray {
             let mut icon: NOTIFYICONDATAW = std::mem::zeroed();
@@ -1778,19 +1780,20 @@ unsafe extern "C" fn destroy_view(handle: ViewHandle) {
             icon.uID = 1;
             Shell_NotifyIconW(NIM_DELETE, &icon);
         }
-        KillTimer(state.hwnd as HWND, 1);
-        if state.dib != 0 {
-            DeleteObject(state.dib as HBITMAP);
-        }
-        if state.hdc != 0 {
-            DeleteDC(state.hdc as HDC);
-        }
-        DestroyWindow(state.hwnd as HWND);
+        if state.dib != 0 { DeleteObject(state.dib as HBITMAP); }
+        if state.hdc != 0 { DeleteDC(state.hdc as HDC); }
+    }
+    // Always hide + destroy, even when the state was already gone, so a stale
+    // overlay can never linger.
+    let hwnd = handle as HWND;
+    if !hwnd.is_null() && IsWindow(hwnd) != 0 {
+        ShowWindow(hwnd, SW_HIDE);
+        DestroyWindow(hwnd);
     }
 }
 
 unsafe extern "C" fn layout_view(handle: ViewHandle, width: u32, height: u32, scale: f64) {
-    let Ok(mut map) = views().lock() else { return };
+    let mut map = match views().lock() { Ok(g) => g, Err(e) => e.into_inner() };
     let Some(state) = map.get_mut(&handle) else { return };
     // Host create_window calls SetLayeredWindowAttributes, which per MSDN makes
     // every later UpdateLayeredWindow fail until the layering style bit is
@@ -1836,7 +1839,7 @@ unsafe extern "C" fn view_event(handle: ViewHandle, bytes: *const u8, len: usize
         return;
     }
     let request_id = value.get("requestId").and_then(Value::as_u64).unwrap_or(0);
-    let Ok(mut map) = views().lock() else { return };
+    let mut map = match views().lock() { Ok(g) => g, Err(e) => e.into_inner() };
     let Some(state) = map.get_mut(&handle) else { return };
 
     if state.dock_request != 0 && request_id == state.dock_request {
