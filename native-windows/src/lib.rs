@@ -23,7 +23,7 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    KillTimer, PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
+    KillTimer, PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetWindowLongPtrW,
     ShowWindow, TrackPopupMenu, UpdateLayeredWindow, WNDCLASSEXW, GWLP_USERDATA,
     MF_STRING, SW_SHOW, TPM_RIGHTBUTTON, ULW_ALPHA, GetWindowLongPtrW, GetCursorPos, GWL_EXSTYLE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
     WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_RBUTTONUP, WM_TIMER, WM_USER, WS_EX_LAYERED,
@@ -413,6 +413,18 @@ fn seed_flakes(count: usize, width: u32, height: u32) -> Vec<Flake> {
         .collect()
 }
 
+/// Natural uneven drift, like upstream SnowPile.seedNaturalDrift(): the bank
+/// starts as a soft wavy strip instead of a dead-flat line that takes ages to
+/// grow. Deterministic so repeated runs look stable.
+fn seed_bank(width: u32, depth: f32) -> Vec<f32> {
+    (0..width.max(1) as usize)
+        .map(|x| {
+            let fx = x as f32;
+            let wave = (fx / 130.0).sin() * 0.5 + (fx / 47.0).sin() * 0.3 + (fx / 19.0).sin() * 0.2;
+            (5.0 + wave * 4.0).clamp(1.0, depth).max(2.0)
+        })
+        .collect()
+}
 fn blend_pixel(bits: &mut [u8], width: u32, x: i32, y: i32, color: (u8, u8, u8, u8)) {
     if x < 0 || y < 0 || x >= width as i32 {
         return;
@@ -446,19 +458,35 @@ fn draw_disk(bits: &mut [u8], width: u32, height: u32, cx: f32, cy: f32, radius:
     }
 }
 
-fn draw_bank(bits: &mut [u8], width: u32, height: u32, bank: &[f32], base_y: f32) {
+fn draw_bank(bits: &mut [u8], width: u32, height: u32, bank: &[f32], origin_x: f32, band_width: f32, base_y: f32) {
     if bank.is_empty() {
         return;
     }
-    let step = width as f32 / bank.len() as f32;
+    let step = band_width / bank.len() as f32;
     for (i, value) in bank.iter().enumerate() {
-        let x = (i as f32 * step) as i32;
+        let x = (origin_x + i as f32 * step) as i32;
         for y in (base_y - *value) as i32..=base_y as i32 {
             if y >= 0 && y < height as i32 {
                 blend_pixel(bits, width, x, y, (250, 250, 255, 235));
             }
         }
     }
+}
+
+/// Snowball resting height: dock bank first (macOS snowballSurfaceY), then the
+/// full-width ground bank. Window caps are intentionally excluded.
+fn snow_surface(x: f32, width: u32, height: u32, dock: Option<[f32; 4]>, bank: &[f32], dock_bank: &[f32]) -> f32 {
+    if let Some([dx, dy, dw, dh]) = dock {
+        if dw > 20.0 && dh > 6.0 && dy > 0.0 && x >= dx && x <= dx + dw {
+            let n = dock_bank.len().max(1);
+            let index = (((x - dx) / dw) * n as f32) as usize;
+            let h = dock_bank.get(index.min(n - 1)).copied().unwrap_or(0.0);
+            return (dy + 2.0) - h;
+        }
+    }
+    let n = bank.len().max(1);
+    let index = ((x / width.max(1) as f32) * n as f32) as usize;
+    (height as f32 - 2.0) - bank.get(index.min(n - 1)).copied().unwrap_or(0.0)
 }
 
 fn draw_line(bits: &mut [u8], width: u32, height: u32, x0: f32, y0: f32, x1: f32, y1: f32, thickness: f32, color: (u8, u8, u8, u8)) {
@@ -655,15 +683,19 @@ fn play_impact() {
     }
 }
 fn debug_line(message: &str) {
-    if let Ok(path) = std::env::var("SNOWTALE_DEBUG_LOG") {
-        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-            use std::io::Write;
-            let _ = writeln!(file, "{}", message);
-        }
+    let path = std::env::var("SNOWTALE_DEBUG_LOG").unwrap_or_else(|_| {
+        std::env::var("TEMP")
+            .map(|temp| format!("{temp}/snowtale-native.log"))
+            .unwrap_or_else(|_| "C:/Windows/Temp/snowtale-native.log".into())
+    });
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        use std::io::Write;
+        let _ = writeln!(file, "{}", message);
     }
 }
 fn render(state: &mut ViewState) {
     debug_line("render called");
+
     if state.bits == 0 || state.width == 0 || state.height == 0 {
         return;
     }
@@ -703,34 +735,43 @@ fn render(state: &mut ViewState) {
         }
     }
 
-    // Ground bank: fall back to a strip at the screen bottom; when the host
-    // reports the taskbar rect, pile snow on its top edge instead.
+    // Two independent snow banks, like upstream/macOS: a full-width ground
+    // bank at the screen bottom AND a Dock/taskbar bank on its top edge.
     let dock = state.dock;
-    let (band_left, band_right) = match dock {
+    let dock_band = dock.filter(|[_, y, w, h]| *w > 20.0 && *h > 6.0 && *y > 0.0);
+    let (band_left, band_right) = match dock_band {
         Some([x, _, w, _]) => (x, x + w),
         None => (0.0, state.width as f32),
     };
-    let (bank, base_y) = match dock {
-        Some([x, y, w, h]) if w > 20.0 && h > 6.0 => {
-            let scene_x = x;
-            let scene_y = y;
-            let bank_w = w.round().max(1.0) as usize;
-            if state.dock_bank.len() != bank_w {
-                state.dock_bank = vec![0.0; bank_w.max(1)];
-            }
-            let _ = scene_x;
-            (&mut state.dock_bank, scene_y + 2.0)
-        }
-        _ => (&mut state.bank, state.height as f32 - 2.0),
-    };
-    let bank_len = bank.len().max(1);
-    for flake in state.flakes.iter() {
-        let index = ((flake.x / state.width as f32) * bank_len as f32) as usize;
-        if let Some(value) = bank.get_mut(index.min(bank_len - 1)) {
-            *value = (*value + 0.04).min(26.0);
+    if state.bank.len() != state.width as usize {
+        state.bank = seed_bank(state.width, 26.0);
+    }
+    if let Some([_, _, w, _]) = dock_band {
+        let bank_w = w.round().max(1.0) as usize;
+        if state.dock_bank.len() != bank_w {
+            state.dock_bank = vec![0.0; bank_w];
         }
     }
-    draw_bank(bits, state.width, state.height, bank, base_y);
+    let ground_len = state.bank.len().max(1);
+    let dock_len = state.dock_bank.len().max(1);
+    for flake in state.flakes.iter() {
+        let gx = ((flake.x / state.width as f32) * ground_len as f32) as usize;
+        if let Some(value) = state.bank.get_mut(gx.min(ground_len - 1)) {
+            *value = (*value + 0.04).min(26.0);
+        }
+        if let Some([dx, _, dw, _]) = dock_band {
+            if flake.x >= dx && flake.x <= dx + dw {
+                let d = (((flake.x - dx) / dw) * dock_len as f32) as usize;
+                if let Some(value) = state.dock_bank.get_mut(d.min(dock_len - 1)) {
+                    *value = (*value + 0.04).min(26.0);
+                }
+            }
+        }
+    }
+    draw_bank(bits, state.width, state.height, &state.bank, 0.0, state.width as f32, state.height as f32 - 2.0);
+    if let Some([dx, dy, dw, _]) = dock_band {
+        draw_bank(bits, state.width, state.height, &state.dock_bank, dx, dw, dy + 2.0);
+    }
 
     // Interactive snowballs: the global cursor rolls settled balls even while
     // the wallpaper is click-through; drag mode lets the user pick them up.
@@ -739,9 +780,8 @@ fn render(state: &mut ViewState) {
     let mouse = (cursor.x as f32, cursor.y as f32);
     let delta = state.last_mouse.map(|(x, y)| (mouse.0 - x, mouse.1 - y)).unwrap_or((0.0, 0.0));
     state.last_mouse = Some(mouse);
-    let bank_copy = bank.clone();
-    let bank_len = bank_copy.len().max(1);
-    let bank_step = state.width as f32 / bank_len as f32;
+    let bank_copy = state.bank.clone();
+    let dock_bank_copy = state.dock_bank.clone();
     let view_height = state.height as f32;
     for ball in state.balls.iter_mut() {
         if !ball.dragging {
@@ -749,8 +789,7 @@ fn render(state: &mut ViewState) {
             ball.y += ball.vy * dt;
             ball.x += ball.vx * dt;
             ball.vx *= 0.992;
-            let index = ((ball.x / (bank_step * bank_len as f32)) * bank_len as f32) as usize;
-            let surface = base_y - bank_copy.get(index.min(bank_len - 1)).copied().unwrap_or(0.0);
+            let surface = snow_surface(ball.x, state.width, state.height, dock_band, &bank_copy, &dock_bank_copy);
             if ball.y + ball.radius >= surface {
                 ball.y = surface - ball.radius;
                 if ball.vy > 40.0 {
@@ -767,9 +806,18 @@ fn render(state: &mut ViewState) {
                 {
                     ball.x += delta.0 * 0.55;
                     ball.radius = (ball.radius + delta.0.abs() * 0.02).min(20.0);
-                    let target = ((ball.x / state.width as f32) * bank_len as f32) as usize;
-                    if let Some(value) = bank.get_mut(target.min(bank_len - 1)) {
-                        *value = (*value + 0.1).min(30.0);
+                    if let Some([dx, _, dw, _]) = dock_band {
+                        if ball.x >= dx && ball.x <= dx + dw {
+                            let target = (((ball.x - dx) / dw) * dock_len as f32) as usize;
+                            if let Some(value) = state.dock_bank.get_mut(target.min(dock_len - 1)) {
+                                *value = (*value + 0.1).min(30.0);
+                            }
+                        }
+                    } else {
+                        let target = ((ball.x / state.width as f32) * ground_len as f32) as usize;
+                        if let Some(value) = state.bank.get_mut(target.min(ground_len - 1)) {
+                            *value = (*value + 0.1).min(30.0);
+                        }
                     }
                 }
             }
@@ -797,16 +845,22 @@ fn render(state: &mut ViewState) {
                 }
             }
         }
-        draw_bank(bits, state.width, state.height, &cap, y);
+        draw_bank(bits, state.width, state.height, &cap, x, w, y);
     }
 
-    draw_garland(bits, state.width, state.height, band_left + 8.0, band_right - 8.0, base_y - 8.0, state.time);
-    draw_snowman(bits, state.width, state.height, (band_left + band_right) * 0.5, base_y - 3.0, state.time);
+    // macOS: garland spans the top edge (size.height - 26, SpriteKit origin at
+    // bottom-left => near top of screen). Snowman sits on the ground bank.
+    let ground_base_y = state.height as f32 - 2.0;
+    draw_garland(bits, state.width, state.height, 22.0, state.width as f32 - 22.0, 10.0, state.time);
+    draw_snowman(bits, state.width, state.height, (band_left + band_right) * 0.5, ground_base_y - 3.0, state.time);
     state.sleigh_x += 92.0 * dt;
     if state.sleigh_x > state.width as f32 + 180.0 {
         state.sleigh_x = -180.0;
     }
-    draw_sleigh(bits, state.width, state.height, state.sleigh_x, 46.0 + (state.time * 1.1).sin() * 7.0, state.time);
+    // macOS: sleigh rig is at size.height * 0.80 (SpriteKit bottom-left origin)
+    // => 20% down from the top in our top-left DIB coordinates.
+    let sleigh_y = state.height as f32 * 0.20 + (state.time * 1.1).sin() * 7.0;
+    draw_sleigh(bits, state.width, state.height, state.sleigh_x, sleigh_y, state.time);
 
     state.gift_timer += dt;
     if state.gift_timer >= 1.4 && state.sleigh_x > 0.0 && state.sleigh_x < state.width as f32 {
@@ -814,7 +868,7 @@ fn render(state: &mut ViewState) {
         let colors = [(210, 45, 60, 235), (245, 200, 70, 235), (90, 170, 120, 235)];
         state.gifts.push(Gift {
             x: state.sleigh_x + 12.0,
-            y: 54.0,
+            y: sleigh_y + 8.0,
             vy: 18.0,
             color: colors[state.music_index % colors.len()],
         });
@@ -905,7 +959,7 @@ unsafe extern "C" fn create_view(
     };
     let (flakes, bank, dock_bank) = {
         let count = (width as usize * height as usize / 24000).clamp(120, 320);
-        (seed_flakes(count, width, height), vec![0.0; width as usize], vec![0.0; width as usize])
+        (seed_flakes(count, width, height), seed_bank(width, 26.0), vec![0.0; width as usize])
     };
     let handle = hwnd as ViewHandle;
     debug_line(&format!("create_view handle={handle} {width}x{height}"));
@@ -944,7 +998,24 @@ unsafe extern "C" fn create_view(
         map.insert(handle, state);
     }
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, handle as isize);
-    SetTimer(hwnd, 1, 50, None);
+    // 宿主的事件循环（tao/wry）不会为插件创建的 HWND 分发 WM_TIMER，
+    // 因此用后台线程驱动渲染；线程在 view 被销毁（从 map 移除）后自动退出。
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let ask = views().lock().ok().and_then(|map| map.get(&handle).map(|s| !s.dock_asked)).unwrap_or(false);
+        if ask {
+            let request = post_host_call(handle, "dock.rect", json!({}));
+            if let Ok(mut map) = views().lock() {
+                if let Some(state) = map.get_mut(&handle) {
+                    state.dock_asked = true;
+                    state.dock_request = request;
+                }
+            }
+        }
+        let Ok(mut map) = views().lock() else { continue };
+        let Some(state) = map.get_mut(&handle) else { break };
+        render(state);
+    });
     ShowWindow(hwnd, SW_SHOW);
 
     let mut icon: NOTIFYICONDATAW = std::mem::zeroed();
@@ -990,6 +1061,14 @@ unsafe extern "C" fn destroy_view(handle: ViewHandle) {
 unsafe extern "C" fn layout_view(handle: ViewHandle, width: u32, height: u32, scale: f64) {
     let Ok(mut map) = views().lock() else { return };
     let Some(state) = map.get_mut(&handle) else { return };
+    // Host create_window calls SetLayeredWindowAttributes, which per MSDN makes
+    // every later UpdateLayeredWindow fail until the layering style bit is
+    // cleared and set again. layout_view runs after that call, so reset it here.
+    let hwnd = state.hwnd as HWND;
+    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & !(WS_EX_LAYERED as isize));
+    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
+    debug_line("layout_view: reset WS_EX_LAYERED");
     if width == 0 || height == 0 || (width == state.width && height == state.height) {
         state.scale = scale;
         return;
@@ -1007,7 +1086,7 @@ unsafe extern "C" fn layout_view(handle: ViewHandle, width: u32, height: u32, sc
     state.hdc = hdc;
     state.dib = dib;
     state.bits = bits;
-    state.bank = vec![0.0; width as usize];
+    state.bank = seed_bank(width, 26.0);
     state.dock_bank = vec![0.0; width as usize];
     state.flakes = seed_flakes((width as usize * height as usize / 24000).clamp(120, 320), width, height);
     state.gifts.clear();
