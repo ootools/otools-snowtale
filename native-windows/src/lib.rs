@@ -772,32 +772,91 @@ fn draw_snowman(bits: &mut [u8], width: u32, height: u32, cx: f32, base_y: f32, 
     draw_rect(bits, width, height, cx as i32 - 7, (y - 36.0) as i32, 14, 3, (190, 35, 50, 245));
 }
 
-fn draw_sleigh(bits: &mut [u8], width: u32, height: u32, x: f32, y: f32, time: f32) {
-    let t = textures();
-    let brown = (110, 58, 28, 235);
-    let gold = (244, 188, 60, 235);
-    for i in 0..4 {
-        let dx = x - 34.0 - i as f32 * 22.0;
-        let dy = y + (time * 1.6 + i as f32 * 0.8).sin() * 5.0;
-        blit_tex(bits, width, height, &t.ball, dx, dy, 17.0, 1.0, false, [0.52, 0.30, 0.16]);
-        blit_tex(bits, width, height, &t.ball, dx + 6.0, dy - 5.0, 9.0, 1.0, false, [0.52, 0.30, 0.16]);
-        draw_line(bits, width, height, dx - 4.0, dy + 2.0, dx - 6.0, dy + 9.0, 1.5, brown);
-        draw_line(bits, width, height, dx + 3.0, dy + 2.0, dx + 5.0, dy + 9.0, 1.5, brown);
-        draw_line(bits, width, height, dx + 5.0, dy - 7.0, dx + 8.0, dy - 12.0, 1.2, brown);
-        draw_line(bits, width, height, dx + 8.0, dy - 12.0, dx + 11.0, dy - 9.0, 1.2, brown);
-        if i == 0 {
-            draw_cdisk(bits, width, height, dx + 9.0, dy - 4.0, 2.2, (255, 60, 60, 240));
-            blit_tex(bits, width, height, &t.glow, dx + 9.0, dy - 4.0, 12.0, 0.5, true, [1.0, 0.2, 0.2]);
+fn draw_shaded_ellipse(bits: &mut [u8], width: u32, height: u32, cx: f32, cy: f32, rx: f32, ry: f32, color: (u8, u8, u8, u8)) {
+    if rx <= 0.0 || ry <= 0.0 { return; }
+    for y in (cy - ry) as i32..=(cy + ry) as i32 {
+        if y < 0 || y >= height as i32 { continue; }
+        for x in (cx - rx) as i32..=(cx + rx) as i32 {
+            let dx = (x as f32 - cx) / rx;
+            let dy = (y as f32 - cy) / ry;
+            let d2 = dx * dx + dy * dy;
+            if d2 > 1.0 { continue; }
+            let hl = (-dx - dy) * 0.5;
+            let shade = (0.86 + 0.22 * hl).clamp(0.62, 1.18);
+            let edge = ((1.0 - d2.sqrt()) / 0.14).clamp(0.0, 1.0);
+            let r = (color.0 as f32 * shade).clamp(0.0, 255.0) as u8;
+            let g = (color.1 as f32 * shade).clamp(0.0, 255.0) as u8;
+            let b = (color.2 as f32 * shade).clamp(0.0, 255.0) as u8;
+            blend_pixel(bits, width, x, y, (r, g, b, (color.3 as f32 * edge) as u8));
         }
     }
-    blit_tex(bits, width, height, &t.ball, x, y - 2.0, 40.0, 1.0, false, [0.75, 0.14, 0.20]);
-    draw_line(bits, width, height, x - 24.0, y + 8.0, x + 22.0, y + 8.0, 2.0, gold);
-    draw_line(bits, width, height, x + 18.0, y - 12.0, x + 26.0, y - 20.0, 2.0, gold);
-    blit_tex(bits, width, height, &t.ball, x, y - 18.0, 18.0, 1.0, false, [0.75, 0.14, 0.20]);
-    blit_tex(bits, width, height, &t.ball, x, y - 27.0, 10.0, 1.0, false, [0.94, 0.78, 0.62]);
-    blit_tex(bits, width, height, &t.ball, x, y - 31.0, 12.0, 1.0, false, [1.0, 1.0, 1.0]);
 }
 
+fn draw_reindeer(bits: &mut [u8], width: u32, height: u32, x: f32, y: f32, lead: bool) {
+    let fur = (132, 82, 48, 240);
+    let dark = (88, 52, 30, 240);
+    let cream = (232, 214, 186, 240);
+    // tail
+    draw_cdisk(bits, width, height, x - 12.5, y - 2.0, 2.4, (244, 240, 232, 240));
+    // legs drawn first so the body overlaps their tops
+    for lx in [-8.0f32, -4.0, 5.0, 9.0] {
+        let swing = if lx < 0.0 { 1.0 } else { -1.0 };
+        draw_line(bits, width, height, x + lx, y + 4.0, x + lx + swing * 2.5, y + 13.0, 2.0, dark);
+    }
+    // elongated body + lighter belly
+    draw_shaded_ellipse(bits, width, height, x, y, 13.0, 7.0, fur);
+    draw_shaded_ellipse(bits, width, height, x + 1.0, y + 3.0, 8.0, 3.0, cream);
+    // neck + head + snout
+    draw_line(bits, width, height, x + 9.0, y - 2.0, x + 15.0, y - 8.0, 5.0, fur);
+    draw_shaded_ellipse(bits, width, height, x + 17.0, y - 9.0, 6.0, 4.6, fur);
+    draw_shaded_ellipse(bits, width, height, x + 21.5, y - 7.5, 3.4, 2.6, cream);
+    // antlers
+    draw_line(bits, width, height, x + 15.0, y - 12.0, x + 13.0, y - 20.0, 1.6, dark);
+    draw_line(bits, width, height, x + 13.0, y - 20.0, x + 9.5, y - 17.0, 1.4, dark);
+    draw_line(bits, width, height, x + 13.0, y - 20.0, x + 15.0, y - 23.0, 1.4, dark);
+    draw_line(bits, width, height, x + 18.0, y - 12.0, x + 19.5, y - 20.0, 1.6, dark);
+    draw_line(bits, width, height, x + 19.5, y - 20.0, x + 23.0, y - 17.0, 1.4, dark);
+    // eye
+    draw_cdisk(bits, width, height, x + 18.5, y - 10.0, 1.0, (28, 28, 32, 250));
+    // nose: glowing red on the lead deer
+    if lead {
+        draw_cdisk(bits, width, height, x + 24.5, y - 7.5, 1.9, (255, 58, 58, 245));
+        blit_tex(bits, width, height, &textures().glow, x + 24.5, y - 7.5, 12.0, 0.5, true, [1.0, 0.25, 0.25]);
+    } else {
+        draw_cdisk(bits, width, height, x + 24.5, y - 7.5, 1.3, (60, 40, 30, 245));
+    }
+}
+
+fn draw_sleigh(bits: &mut [u8], width: u32, height: u32, x: f32, y: f32, time: f32) {
+    let red = (198, 38, 48, 245);
+    let dark_red = (146, 24, 34, 245);
+    let gold = (246, 190, 62, 245);
+    let white = (250, 250, 250, 245);
+    let skin = (240, 200, 165, 245);
+    // runners behind the body
+    draw_line(bits, width, height, x - 26.0, y + 12.0, x + 26.0, y + 12.0, 2.2, gold);
+    draw_line(bits, width, height, x + 26.0, y + 12.0, x + 33.0, y + 5.0, 2.2, gold);
+    draw_line(bits, width, height, x - 14.0, y + 4.0, x - 14.0, y + 12.0, 1.8, gold);
+    draw_line(bits, width, height, x + 12.0, y + 4.0, x + 12.0, y + 12.0, 1.8, gold);
+    // sleigh body with a raised back
+    draw_shaded_ellipse(bits, width, height, x, y, 22.0, 10.0, red);
+    draw_shaded_ellipse(bits, width, height, x - 15.0, y - 7.0, 9.0, 10.0, dark_red);
+    draw_line(bits, width, height, x - 22.0, y + 3.0, x + 22.0, y + 3.0, 1.8, gold);
+    // Santa
+    draw_shaded_ellipse(bits, width, height, x + 2.0, y - 8.0, 8.0, 9.0, red);
+    draw_line(bits, width, height, x - 5.0, y - 6.0, x + 9.0, y - 6.0, 2.2, (40, 36, 34, 245));
+    draw_shaded_ellipse(bits, width, height, x + 2.0, y - 19.0, 5.2, 5.2, skin);
+    draw_shaded_ellipse(bits, width, height, x + 3.5, y - 15.5, 4.6, 4.0, white);
+    draw_shaded_ellipse(bits, width, height, x + 1.5, y - 23.5, 5.8, 3.6, red);
+    draw_cdisk(bits, width, height, x + 6.5, y - 25.5, 2.1, (255, 255, 255, 250));
+    // Reindeer team pulls from the FRONT (right side, direction of travel).
+    for i in 0..4 {
+        let dx = x + 48.0 + i as f32 * 40.0;
+        let dy = y + (time * 1.6 + i as f32 * 0.8).sin() * 5.0;
+        draw_line(bits, width, height, x + 22.0, y - 4.0, dx - 10.0, dy - 6.0, 1.0, (120, 80, 50, 170));
+        draw_reindeer(bits, width, height, dx, dy, i == 3);
+    }
+}
 fn draw_backdrop(bits: &mut [u8], width: u32, height: u32, time: f32) {
     let t = textures();
     let mx = width as f32 * 0.78;
