@@ -22,10 +22,11 @@ fn wide(text: &str) -> Vec<u16> {
 }
 
 fn main() {
-    let path = wide("../lib/Windows.dll");
+    let dll = std::env::var("SNOWTALE_DLL").unwrap_or_else(|_| "../lib/Windows.dll".into());
+    let path = wide(&dll);
     let module = unsafe { LoadLibraryW(path.as_ptr()) };
     if module.is_null() {
-        panic!("failed to load ../lib/Windows.dll");
+        panic!("failed to load {dll}");
     }
     println!("loaded DLL");
 
